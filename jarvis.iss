@@ -1,6 +1,6 @@
 ; Inno Setup 6 Script — JARVIS Personal AI Desktop Assistant (x64)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.1"
+  #define MyAppVersion "1.3.0"
 #endif
 
 [Setup]

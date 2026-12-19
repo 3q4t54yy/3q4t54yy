@@ -42,7 +42,7 @@ try:
 except ImportError:
     pyautogui = None
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://jarvis-6707.ai.studio"
@@ -106,16 +106,37 @@ ALLOWED_APPS: dict[str, list[str]] = {
     "telegram": ["telegram.exe"],
     "телеграм": ["telegram.exe"],
     "телеграмм": ["telegram.exe"],
+    "discord": ["discord.exe", "update.exe"],
+    "дискорд": ["discord.exe", "update.exe"],
+    "spotify": ["spotify.exe"],
+    "спотифай": ["spotify.exe"],
+    "steam": ["steam.exe"],
+    "стим": ["steam.exe"],
+    "obs": ["obs64.exe", "obs32.exe"],
+    "обс": ["obs64.exe", "obs32.exe"],
+    "zoom": ["zoom.exe"],
+    "зум": ["zoom.exe"],
+    "vlc": ["vlc.exe"],
     "word": ["winword.exe"],
     "ворд": ["winword.exe"],
     "excel": ["excel.exe"],
     "эксель": ["excel.exe"],
+    "powerpoint": ["powerpnt.exe"],
     "paint": ["mspaint.exe"],
     "пэинт": ["mspaint.exe"],
+    "пейнт": ["mspaint.exe"],
     "settings": ["ms-settings:"],
     "настройки": ["ms-settings:"],
     "параметры": ["ms-settings:"],
     "диспетчер задач": ["taskmgr.exe"],
+    "taskmgr": ["taskmgr.exe"],
+    "панель управления": ["control.exe"],
+    "control": ["control.exe"],
+    "ножницы": ["snippingtool.exe"],
+    "snippingtool": ["snippingtool.exe"],
+    "powershell": ["powershell.exe"],
+    "cmd": ["cmd.exe"],
+    "терминал": ["wt.exe", "cmd.exe"],
 }
 
 PROCESS_KILL_MAP: dict[str, str] = {
@@ -129,6 +150,18 @@ PROCESS_KILL_MAP: dict[str, str] = {
     "calculator": "CalculatorApp.exe",
     "калькулятор": "CalculatorApp.exe",
     "paint": "mspaint.exe",
+    "telegram": "Telegram.exe",
+    "телеграм": "Telegram.exe",
+    "discord": "Discord.exe",
+    "дискорд": "Discord.exe",
+    "spotify": "Spotify.exe",
+    "спотифай": "Spotify.exe",
+    "steam": "steam.exe",
+    "стим": "steam.exe",
+    "vscode": "Code.exe",
+    "vs code": "Code.exe",
+    "word": "WINWORD.EXE",
+    "excel": "EXCEL.EXE",
 }
 
 SHUTDOWN_CALLBACK = None
@@ -208,6 +241,8 @@ def validate_web_url(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
         raise ValueError("URL не указан.")
+    if "://" not in text and re.match(r"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:/.*)?$", text):
+        text = "https://" + text
     parsed = urllib.parse.urlparse(text)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("Разрешены только корректные адреса http:// и https://.")
@@ -291,12 +326,19 @@ def find_executable(names: list[str]) -> str | None:
                 os.environ.get("ProgramFiles", r"C:\Program Files"),
                 os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
                 os.environ.get("LocalAppData", ""),
+                os.environ.get("APPDATA", ""),
             ]
             subpaths = [
                 Path("Google/Chrome/Application") / name,
                 Path("Microsoft VS Code") / name,
                 Path("Programs/Microsoft VS Code") / name,
                 Path("Telegram Desktop") / name,
+                Path("Spotify") / name,
+                Path("Steam") / name,
+                Path("obs-studio/bin/64bit") / name,
+                Path("VideoLAN/VLC") / name,
+                Path("Zoom/bin") / name,
+                Path("Discord") / name,
             ]
             for base in common_dirs:
                 if not base:
@@ -341,15 +383,27 @@ def close_app(target: str) -> dict[str, Any]:
     return {"ok": False, "message": f"Не удалось закрыть {target}: возможно, оно не запущено."}
 
 
+def _send_windows_vk(vk_code: int, presses: int = 1) -> None:
+    if sys.platform != "win32":
+        raise RuntimeError("Управление клавишами доступно только в Windows.")
+    import ctypes
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    KEYEVENTF_KEYUP = 0x0002
+    for _ in range(max(1, min(15, int(presses)))):
+        user32.keybd_event(vk_code, 0, 0, 0)
+        user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
+
+
 def open_safe_url(raw_url: str, prefer_chrome: bool = False) -> dict[str, Any]:
     url = validate_web_url(raw_url)
+    host = urllib.parse.urlparse(url).netloc.replace("www.", "")
     if prefer_chrome:
         chrome_exe = find_executable(["chrome.exe"])
         if chrome_exe:
             subprocess.Popen([chrome_exe, url], shell=False)
-            return {"ok": True, "message": f"Открыто в Chrome: {url}", "url": url}
+            return {"ok": True, "message": f"Открываю {host} в Chrome.", "url": url}
     webbrowser.open(url, new=2)
-    return {"ok": True, "message": f"Открыта страница: {url}", "url": url}
+    return {"ok": True, "message": f"Открываю {host}.", "url": url}
 
 
 def chrome_search(query: str) -> dict[str, Any]:
@@ -458,10 +512,65 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             }
         if pyautogui is None:
             return {"ok": False, "message": "Пакет pyautogui не установлен."}
-        pyautogui.write(text, interval=0.01)
+        # Use clipboard paste so Cyrillic/Russian/Uzbek Unicode text types flawlessly
+        if sys.platform == "win32" and any(ord(ch) > 127 for ch in text):
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                ],
+                input=text.encode("utf-8"),
+                shell=False,
+                check=False,
+            )
+            pyautogui.hotkey("ctrl", "v")
+        else:
+            pyautogui.write(text, interval=0.01)
         return {"ok": True, "message": "Текст введён в активное окно."}
+    if action == "volume_control":
+        vol_act = str(payload.get("volumeAction") or target or "up").strip().lower()
+        steps = int(payload.get("steps") or 5)
+        if vol_act in ("up", "loud", "громче"):
+            _send_windows_vk(0xAF, presses=steps)
+            return {"ok": True, "message": "Громкость увеличена."}
+        if vol_act in ("down", "quiet", "тише"):
+            _send_windows_vk(0xAE, presses=steps)
+            return {"ok": True, "message": "Громкость уменьшена."}
+        _send_windows_vk(0xAD, presses=1)
+        return {"ok": True, "message": "Звук переключён."}
+    if action == "media_control":
+        med_act = str(payload.get("mediaAction") or target or "play_pause").strip().lower()
+        if med_act in ("next", "следующий"):
+            _send_windows_vk(0xB0, presses=1)
+            return {"ok": True, "message": "Включаю следующий трек."}
+        if med_act in ("prev", "previous", "предыдущий"):
+            _send_windows_vk(0xB1, presses=1)
+            return {"ok": True, "message": "Включаю предыдущий трек."}
+        _send_windows_vk(0xB3, presses=1)
+        return {"ok": True, "message": "Переключаю воспроизведение."}
+    if action == "screenshot":
+        try:
+            from PIL import ImageGrab
+            shots_dir = (HOME / "Desktop" / "JARVIS-Screenshots").resolve()
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            fname = f"jarvis_{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.png"
+            out_path = shots_dir / fname
+            img = ImageGrab.grab()
+            img.save(out_path)
+            return {"ok": True, "message": f"Скриншот сохранён на рабочем столе в папке JARVIS-Screenshots.", "path": str(out_path)}
+        except Exception as exc:
+            return {"ok": False, "message": f"Не удалось сделать скриншот: {exc}"}
     if action == "system_info":
-        return {"ok": True, "info": collect_health(load_or_create_config())}
+        h = collect_health(load_or_create_config())
+        parts = []
+        if h["cpuPercent"] is not None:
+            parts.append(f"процессор загружен на {h['cpuPercent']} процентов")
+        if h["ramPercent"] is not None:
+            parts.append(f"память занята на {h['ramPercent']} процентов")
+        msg = "Состояние системы: " + (", ".join(parts) if parts else str(h["platform"])) + "."
+        return {"ok": True, "message": msg, "info": h}
     if action == "manage_window":
         if sys.platform != "win32":
             return {"ok": False, "message": "Управление окнами доступно только в Windows."}
@@ -473,7 +582,17 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
                 check=False,
             )
             return {"ok": True, "message": "Все окна свёрнуты."}
-        return {"ok": True, "message": f"Команда управления окном «{win_act}» выполнена."}
+        if win_act == "restore":
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).UndoMinimizeAll()"],
+                shell=False,
+                check=False,
+            )
+            return {"ok": True, "message": "Окна восстановлены."}
+        if win_act == "maximize" and pyautogui is not None:
+            pyautogui.hotkey("win", "up")
+            return {"ok": True, "message": "Окно развёрнуто."}
+        return {"ok": True, "message": f"Команда окна «{win_act}» выполнена."}
 
     raise ValueError(f"Неизвестное действие Windows: {action}")
 

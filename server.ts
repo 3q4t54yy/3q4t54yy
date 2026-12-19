@@ -158,19 +158,23 @@ async function startServer() {
       return;
     }
 
-    res.setHeader('Content-Type', 'audio/l16; rate=24000; channels=1');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-
     let sentAny = false;
     try {
       await streamRussianSpeechPCM(parsed.data.text, parsed.data.voice, (chunk) => {
-        if (!res.writableEnded) {
+        if (res.writableEnded || chunk.byteLength === 0) return;
+        if (!sentAny) {
+          res.setHeader('Content-Type', 'audio/l16; rate=24000; channels=1');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
           sentAny = true;
-          res.write(chunk);
         }
+        res.write(chunk);
       });
+      if (!sentAny && !res.headersSent) {
+        res.status(502).json({ error: 'Синтезатор речи вернул пустой аудиопоток.' });
+        return;
+      }
       if (!res.writableEnded) res.end();
     } catch (err) {
       console.error('[/api/tts/stream]', err);

@@ -72,6 +72,7 @@ interface UseJarvisVoiceOptions {
   micPrivacyLocked: boolean;
   continuous24x7: boolean;
   onTranscriptReady: (text: string) => void;
+  onInterimStopCheck?: (text: string) => boolean;
   onVoiceError: (message: string) => void;
 }
 
@@ -82,6 +83,7 @@ export function useJarvisVoice({
   micPrivacyLocked,
   continuous24x7,
   onTranscriptReady,
+  onInterimStopCheck,
   onVoiceError,
 }: UseJarvisVoiceOptions) {
   const [isListening, setIsListening] = useState(false);
@@ -106,11 +108,16 @@ export function useJarvisVoice({
   micLockedRef.current = micPrivacyLocked;
   const onTranscriptRef = useRef(onTranscriptReady);
   onTranscriptRef.current = onTranscriptReady;
+  const onInterimStopRef = useRef(onInterimStopCheck);
+  onInterimStopRef.current = onInterimStopCheck;
   const onErrorRef = useRef(onVoiceError);
   onErrorRef.current = onVoiceError;
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const meterSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const meterAnalyserRef = useRef<AnalyserNode | null>(null);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -132,11 +139,11 @@ export function useJarvisVoice({
   const speakingPulseTimerRef = useRef<number | null>(null);
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
 
-  // Update active volume immediately without interrupting playback
+  // Update active volume immediately without interrupting playback (boosted cleanly via compressor)
   useEffect(() => {
     const effective = speakerMuted ? 0 : Math.max(0, Math.min(1, volume));
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = effective;
+      gainNodeRef.current.gain.value = effective * 1.45;
     }
     if (audioElRef.current) {
       audioElRef.current.volume = effective;
@@ -160,11 +167,25 @@ export function useJarvisVoice({
     try {
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
         audioCtxRef.current = new AudioContext();
+        gainNodeRef.current = null;
+        compressorRef.current = null;
       }
       if (!gainNodeRef.current || gainNodeRef.current.context !== audioCtxRef.current) {
-        const gain = audioCtxRef.current.createGain();
-        gain.gain.value = mutedRef.current ? 0 : Math.max(0, Math.min(1, volumeRef.current));
-        gain.connect(audioCtxRef.current.destination);
+        const ctx = audioCtxRef.current;
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -16;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.15;
+
+        const gain = ctx.createGain();
+        const effective = mutedRef.current ? 0 : Math.max(0, Math.min(1, volumeRef.current));
+        gain.gain.value = effective * 1.45;
+
+        gain.connect(comp);
+        comp.connect(ctx.destination);
+        compressorRef.current = comp;
         gainNodeRef.current = gain;
       }
       return audioCtxRef.current;
@@ -189,6 +210,22 @@ export function useJarvisVoice({
     if (speakingPulseTimerRef.current !== null) {
       window.clearInterval(speakingPulseTimerRef.current);
       speakingPulseTimerRef.current = null;
+    }
+    if (meterSourceRef.current) {
+      try {
+        meterSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      meterSourceRef.current = null;
+    }
+    if (meterAnalyserRef.current) {
+      try {
+        meterAnalyserRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      meterAnalyserRef.current = null;
     }
     levelRef.current = 0;
   }, []);
@@ -217,11 +254,14 @@ export function useJarvisVoice({
         const ctx = ensureAudioContext();
         if (!ctx) return;
         if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        stopMeter();
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.72;
         source.connect(analyser);
+        meterSourceRef.current = source;
+        meterAnalyserRef.current = analyser;
         const data = new Uint8Array(analyser.frequencyBinCount);
 
         const tick = () => {
@@ -231,7 +271,6 @@ export function useJarvisVoice({
           levelRef.current = Math.min(1, (sum / data.length / 255) * 2.2);
           rafRef.current = requestAnimationFrame(tick);
         };
-        stopMeter();
         rafRef.current = requestAnimationFrame(tick);
       } catch {
         // ignore metering errors
@@ -419,7 +458,29 @@ export function useJarvisVoice({
             interim += transcript;
           }
         }
-        setInterimText((finalBufferRef.current + interim).trim());
+        const combined = (finalBufferRef.current + interim).trim();
+        setInterimText(combined);
+
+        // Instant 0ms voice stop detection on interim OR final transcript (never wait for silence!)
+        if (
+          combined &&
+          !cancelledRef.current &&
+          !submittedTranscriptRef.current &&
+          onInterimStopRef.current?.(combined)
+        ) {
+          submittedTranscriptRef.current = true;
+          cancelledRef.current = true;
+          finalBufferRef.current = '';
+          try {
+            rec.abort();
+          } catch {
+            // ignore
+          }
+          recognitionRef.current = null;
+          stopMeter();
+          setIsListening(false);
+          setInterimText('');
+        }
       };
 
       rec.onerror = (event) => {
@@ -555,11 +616,24 @@ export function useJarvisVoice({
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = 'ru-RU';
-        utterance.rate = 1.02;
-        utterance.pitch = 0.9; // Calm male tone
-        utterance.volume = mutedRef.current ? 0 : Math.max(0, Math.min(1, volumeRef.current));
+        utterance.rate = 1.04;
+        utterance.pitch = 0.88; // Clear calm male baritone
+        utterance.volume = mutedRef.current ? 0 : 1;
         const ruVoice = pickRussianMaleVoice();
         if (ruVoice) utterance.voice = ruVoice;
+
+        let settled = false;
+        const finish = () => {
+          if (settled || epoch !== playbackEpochRef.current) return;
+          settled = true;
+          isSpeakingRef.current = false;
+          isSynthesizingRef.current = false;
+          setIsSpeaking(false);
+          setIsSynthesizing(false);
+          setActiveTtsEngine(null);
+          stopMeter();
+          onDone?.();
+        };
 
         utterance.onstart = () => {
           if (epoch !== playbackEpochRef.current) return;
@@ -570,25 +644,17 @@ export function useJarvisVoice({
           setActiveTtsEngine('browser-ru');
           startSpeakingPulse();
         };
-        utterance.onend = () => {
-          if (epoch !== playbackEpochRef.current) return;
-          isSpeakingRef.current = false;
-          setIsSpeaking(false);
-          setActiveTtsEngine(null);
-          stopMeter();
-          onDone?.();
-        };
-        utterance.onerror = () => {
-          if (epoch !== playbackEpochRef.current) return;
-          isSpeakingRef.current = false;
-          isSynthesizingRef.current = false;
-          setIsSpeaking(false);
-          setActiveTtsEngine(null);
-          stopMeter();
-          onDone?.();
-        };
+        utterance.onend = finish;
+        utterance.onerror = finish;
 
         window.speechSynthesis.speak(utterance);
+        // Safety watchdog: Chrome speechSynthesis occasionally drops onend — never hang 24/7 loop!
+        const maxMs = Math.max(3500, Math.min(28000, cleanText.length * 105));
+        window.setTimeout(() => {
+          if (!settled && epoch === playbackEpochRef.current && !window.speechSynthesis.speaking) {
+            finish();
+          }
+        }, maxMs);
         return true;
       } catch {
         return false;
@@ -700,8 +766,13 @@ export function useJarvisVoice({
         }
       }
 
-      // Attempt fast progressive PCM stream if AudioContext is actively running
+      // Attempt fast progressive PCM stream (with tight 4.8s abort so voice never hangs!)
       if (ctx && gainNodeRef.current && ctx.state === 'running') {
+        const streamTimeout = window.setTimeout(() => {
+          if (!isSpeakingRef.current && epoch === playbackEpochRef.current) {
+            controller.abort();
+          }
+        }, 4800);
         try {
           const res = await fetch('/api/tts/stream', {
             method: 'POST',
@@ -754,6 +825,7 @@ export function useJarvisVoice({
 
               if (!playedAny) {
                 playedAny = true;
+                window.clearTimeout(streamTimeout);
                 isSynthesizingRef.current = false;
                 isSpeakingRef.current = true;
                 setIsSynthesizing(false);
@@ -762,6 +834,7 @@ export function useJarvisVoice({
               }
             }
 
+            window.clearTimeout(streamTimeout);
             if (playedAny && epoch === playbackEpochRef.current) {
               const remainingMs = Math.max(0, (nextStartTime - ctx.currentTime) * 1000);
               window.setTimeout(() => {
@@ -776,19 +849,40 @@ export function useJarvisVoice({
               return;
             }
           }
+          window.clearTimeout(streamTimeout);
         } catch (err) {
-          if ((err as { name?: string })?.name === 'AbortError') return;
+          window.clearTimeout(streamTimeout);
+          // If aborted by user stop/new command (epoch changed), exit cleanly;
+          // if aborted by our 4.8s stall timeout (epoch unchanged), fall straight through to browser fallback!
+          if (epoch !== playbackEpochRef.current) return;
+          if ((err as { name?: string })?.name === 'AbortError') {
+            const fbOk = speakWithBrowserFallback(cleanText, epoch, onDone);
+            if (!fbOk) {
+              isSynthesizingRef.current = false;
+              isSpeakingRef.current = false;
+              setIsSynthesizing(false);
+              setIsSpeaking(false);
+              setActiveTtsEngine(null);
+              stopMeter();
+              onDone?.();
+            }
+            return;
+          }
         }
       }
 
       if (epoch !== playbackEpochRef.current) return;
 
-      // Fallback #1: Unary WAV (uses server LRU cache)
+      // Fallback #1: Unary WAV (only if streaming wasn't skipped due to timeout) with fast abort
+      const wavController = new AbortController();
+      const wavTimer = window.setTimeout(() => wavController.abort(), 5200);
       try {
-        const wavOk = await speakWithUnaryWav(cleanText, epoch, controller.signal, onDone);
+        const wavOk = await speakWithUnaryWav(cleanText, epoch, wavController.signal, onDone);
+        window.clearTimeout(wavTimer);
         if (wavOk) return;
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
+      } catch {
+        window.clearTimeout(wavTimer);
+        if (epoch !== playbackEpochRef.current) return;
       }
 
       if (epoch !== playbackEpochRef.current) return;

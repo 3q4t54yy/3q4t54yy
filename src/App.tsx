@@ -23,6 +23,7 @@ const STORAGE_DOCS_KEY = 'jarvis_documents_v1';
 const STORAGE_SETTINGS_KEY = 'jarvis_settings_v1';
 const STORAGE_PREV_ID_KEY = 'jarvis_interaction_id_v1';
 const STORAGE_CONTINUOUS_MIGRATED_KEY = 'jarvis_continuous_migrated_v2';
+const STORAGE_VOICE_FIX_KEY = 'jarvis_voice_fix_v3';
 
 const DEFAULT_SETTINGS: JarvisSettings = {
   voice: 'Charon',
@@ -38,11 +39,11 @@ const DEFAULT_SETTINGS: JarvisSettings = {
 };
 
 const STOP_VOICE_PATTERN =
-  /^(?:эй\s+)?(?:(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+)?(?:стоп|stop|остановись|останови|астанавись|астанави|замолчи|тихо|молчи|хватит|пауза|тохта|тўхта|to'?xta|хватит[\s,]+замолчи|перестань\s+слушать|выключи\s+микрофон|отключи\s+микрофон)(?:[,.:!\s]+(?:джарвис|jarvis|джарвиз|джервис))?[.!?]*$/i;
+  /^(?:эй\s+|ну\s+|да\s+|а\s+)?(?:(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+)?(?:(?:стоп|stop|остановись|останови|астанавись|астанави|замолчи|тихо|молчи|хватит|пауза|тохта|тўхта|to'?xta)(?:\s+(?:стоп|stop|уже|пожалуйста|хватит|замолчи|говорить|слушать|всё|все))?|перестань\s+слушать|выключи\s+микрофон|отключи\s+микрофон)(?:[,.:!\s]+(?:джарвис|jarvis|джарвиз|джервис|пожалуйста|уже))*[.!?]*$/i;
 
 function isStopVoiceCommand(text: string): boolean {
   const cleaned = text.trim();
-  if (!cleaned) return false;
+  if (!cleaned || cleaned.length > 64) return false;
   return STOP_VOICE_PATTERN.test(cleaned);
 }
 
@@ -71,19 +72,31 @@ export default function App() {
   const [settings, setSettings] = useState<JarvisSettings>(() => {
     const saved = readStorage<Partial<JarvisSettings>>(STORAGE_SETTINGS_KEY, {});
     let shouldMigrateContinuous = false;
+    let shouldMigrateVoice = false;
     try {
       if (!window.localStorage.getItem(STORAGE_CONTINUOUS_MIGRATED_KEY)) {
         window.localStorage.setItem(STORAGE_CONTINUOUS_MIGRATED_KEY, '1');
         shouldMigrateContinuous = true;
       }
+      if (!window.localStorage.getItem(STORAGE_VOICE_FIX_KEY)) {
+        window.localStorage.setItem(STORAGE_VOICE_FIX_KEY, '1');
+        shouldMigrateVoice = true;
+      }
     } catch {
       // ignore storage errors
     }
-    return {
+    const merged: JarvisSettings = {
       ...DEFAULT_SETTINGS,
       ...saved,
       ...(shouldMigrateContinuous ? { continuousMode: true } : {}),
     };
+    if (shouldMigrateVoice) {
+      merged.autoSpeak = true;
+      merged.speakerMuted = false;
+      merged.continuousMode = true;
+      merged.volume = Math.max(merged.volume ?? 0.9, 0.9);
+    }
+    return merged;
   });
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(() => {
     try {
@@ -102,6 +115,7 @@ export default function App() {
   });
 
   const inFlightRef = useRef(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const voicePausedRef = useRef(true);
   const voiceSessionRef = useRef(false);
   const continuousRef = useRef(settings.continuousMode);
@@ -200,6 +214,7 @@ export default function App() {
   }, []);
 
   const sendMessageRef = useRef<(text: string) => void>(() => {});
+  const stopVoiceRef = useRef<(spokenText?: string) => void>(() => {});
 
   const handleVoiceError = useCallback((msg: string) => {
     setErrorNotice(msg);
@@ -212,13 +227,69 @@ export default function App() {
     micPrivacyLocked: settings.micPrivacyLocked,
     continuous24x7: settings.continuousMode && voiceSessionActive,
     onTranscriptReady: (text) => sendMessageRef.current(text),
+    onInterimStopCheck: (interim) => {
+      if (isStopVoiceCommand(interim)) {
+        stopVoiceRef.current(interim);
+        return true;
+      }
+      return false;
+    },
     onVoiceError: handleVoiceError,
   });
+
+  const executeStopVoice = useCallback(
+    (spokenText?: string) => {
+      voicePausedRef.current = true;
+      voiceSessionRef.current = false;
+      setVoiceSessionActive(false);
+      if (chatAbortRef.current) {
+        chatAbortRef.current.abort();
+        chatAbortRef.current = null;
+      }
+      inFlightRef.current = false;
+      voice.stopListening();
+      voice.interruptSpeech();
+      setIsThinking(false);
+      setThinkingStatus(null);
+      setErrorNotice(null);
+      const userEntry = spokenText
+        ? [
+            {
+              id: crypto.randomUUID(),
+              role: 'user' as const,
+              text: spokenText,
+              timestamp: new Date().toISOString(),
+            },
+          ]
+        : [];
+      setMessages((prev) => [
+        ...prev,
+        ...userEntry,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          text: 'Остановился. Нажмите на сферу, чтобы снова включить голос.',
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    },
+    [voice]
+  );
+
+  stopVoiceRef.current = executeStopVoice;
 
   const handleSendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || inFlightRef.current) return;
+      if (!text) return;
+
+      // Instant voice stop command ALWAYS works — even while thinking or speaking!
+      if (isStopVoiceCommand(text)) {
+        executeStopVoice(text);
+        return;
+      }
+
+      if (inFlightRef.current) return;
 
       // Unlock audio synchronously inside user gesture path so TTS is never silenced
       voice.unlockAudio();
@@ -226,37 +297,12 @@ export default function App() {
       setErrorNotice(null);
       setExited(false);
 
-      // Instant voice stop command ("Джарвис, стоп"): stops speech & pauses mic; stays open 24/7 until manual start
-      if (isStopVoiceCommand(text)) {
-        voicePausedRef.current = true;
-        voiceSessionRef.current = false;
-        setVoiceSessionActive(false);
-        voice.stopListening();
-        voice.interruptSpeech();
-        setIsThinking(false);
-        setThinkingStatus(null);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: crypto.randomUUID(),
-            role: 'user',
-            text,
-            timestamp: new Date().toISOString(),
-          },
-          {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            text: 'Остановился. Нажмите на сферу, чтобы снова включить голос.',
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-        return;
-      }
-
       if (voiceSessionRef.current) {
         voicePausedRef.current = false;
       }
       inFlightRef.current = true;
+      const controller = new AbortController();
+      chatAbortRef.current = controller;
 
       const userMsg: ChatMessage = {
         id: crypto.randomUUID(),
@@ -296,8 +342,9 @@ export default function App() {
             message: text,
             previousInteractionId: prevIdRef.current,
             historyFallback,
-            bridgeConnected: bridgeHealthRef.current.connected,
+            bridgeConnected: bridgeHealthRef.current.connected || Boolean(settingsRef.current.bridgeToken.trim()),
           }),
+          signal: controller.signal,
         });
 
         if (!res.ok || !res.body) {
@@ -374,7 +421,7 @@ export default function App() {
         const autoActions: WindowsActionPayload[] = Array.isArray(metaPayload?.autoWindowsActions)
           ? (metaPayload.autoWindowsActions as WindowsActionPayload[])
           : [];
-        if (autoActions.length > 0 && bridgeHealthRef.current.connected) {
+        if (autoActions.length > 0 && (bridgeHealthRef.current.connected || settingsRef.current.bridgeToken.trim())) {
           const bridgeResults: string[] = [];
           for (const action of autoActions) {
             try {
@@ -385,12 +432,17 @@ export default function App() {
                 true
               );
               bridgeResults.push(exec.message);
+              if (!bridgeHealthRef.current.connected) {
+                setBridgeHealth((prev) => ({ ...prev, connected: true, checking: false }));
+              }
             } catch {
-              bridgeResults.push(`Не удалось связаться с мостом для команды ${action.action}.`);
+              bridgeResults.push('Не удалось связаться с компьютером. Проверьте, запущен ли JARVIS в трее.');
             }
           }
           if (bridgeResults.length > 0) {
-            finalReply += `\n\n**Результат на Windows:** ${bridgeResults.join(' ')}`;
+            const cleanResults = bridgeResults.join(' ');
+            // Replace placeholder reply with crisp spoken completion result!
+            finalReply = cleanResults.includes('Не удалось') ? cleanResults : `${cleanResults}`;
           }
         }
 
@@ -431,6 +483,11 @@ export default function App() {
           void voice.startListening();
         }
       } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          chatAbortRef.current = null;
+          return;
+        }
+        chatAbortRef.current = null;
         const message = err instanceof Error ? err.message : 'Ошибка соединения с сервером.';
         setIsThinking(false);
         setThinkingStatus(null);
@@ -454,11 +511,11 @@ export default function App() {
             ) {
               void voice.startListening();
             }
-          }, 1200);
+          }, 1000);
         }
       }
     },
-    [voice]
+    [executeStopVoice, voice]
   );
 
   sendMessageRef.current = handleSendMessage;
@@ -502,6 +559,24 @@ export default function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
+      if (e.key === 'Escape') {
+        if (voice.isSpeaking || voice.isSynthesizing || inFlightRef.current) {
+          e.preventDefault();
+          if (chatAbortRef.current) {
+            chatAbortRef.current.abort();
+            chatAbortRef.current = null;
+          }
+          inFlightRef.current = false;
+          setIsThinking(false);
+          setThinkingStatus(null);
+          voice.interruptSpeech();
+          if (continuousRef.current && voiceSessionRef.current && !voicePausedRef.current && !settings.micPrivacyLocked) {
+            void voice.startListening();
+          }
+          return;
+        }
+      }
+
       const matchesAltJ = e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'j';
       const matchesCtrlSpace = e.ctrlKey && !e.altKey && e.code === 'Space';
       const matchesCtrlShiftJ = e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'j';
@@ -521,7 +596,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exited, handleOrbClick, settings.shortcut]);
+  }, [exited, handleOrbClick, settings.micPrivacyLocked, settings.shortcut, voice]);
 
   const handleApproveConfirmation = useCallback(
     async (messageId: string, confirmation: PendingConfirmation) => {

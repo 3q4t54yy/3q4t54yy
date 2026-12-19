@@ -55,6 +55,9 @@ export interface WindowsActionPayload {
     | 'open_document'
     | 'type_text'
     | 'manage_window'
+    | 'volume_control'
+    | 'media_control'
+    | 'screenshot'
     | 'system_info'
     | 'delete_file';
   target?: string;
@@ -63,6 +66,9 @@ export interface WindowsActionPayload {
   newName?: string;
   content?: string;
   text?: string;
+  steps?: number;
+  mediaAction?: 'play_pause' | 'next' | 'prev';
+  volumeAction?: 'up' | 'down' | 'mute';
   windowAction?: 'minimize' | 'maximize' | 'restore' | 'close' | 'focus';
 }
 
