@@ -1,22 +1,32 @@
 """
-JARVIS Local Windows Automation Bridge & Desktop Control Panel (127.0.0.1:47821)
-Безопасный локальный мост для реального управления Windows из интерфейса JARVIS.
-Требует Bearer-токен сопряжения из config.json для API-команд (/health, /action, /config, /shutdown).
-На http://127.0.0.1:47821/ отдаёт встроенную панель управления JARVIS Desktop,
-чтобы приложение никогда не показывало ошибку ERR_CONNECTION_REFUSED на localhost:3000.
+JARVIS Standalone Windows Voice Assistant & Local Automation Bridge (127.0.0.1:47821)
+Полностью самостоятельное приложение для Windows (v1.1.0) — НЕ требует открытия сайта!
+- Встроенный голосовой интерфейс (микрофон ru-RU + мужская русская озвучка).
+- Мгновенный локальный парсер русских команд (запуск/закрытие программ, Chrome, YouTube,
+  поиск Google, папки и файлы, безопасный калькулятор, окна, время, статус ПК) — работает
+  даже без интернета и без API-ключа.
+- Опциональный ИИ-мозг прямо из Python (если задана переменная окружения GEMINI_API_KEY
+  или поле "geminiApiKey" в %APPDATA%\\JARVIS Assistant\\config.json). Ключ никогда не
+  передаётся в браузерное окно.
 """
 
 from __future__ import annotations
 
+import ast
+import datetime
 import json
+import operator
 import os
 import platform
+import re
 import secrets
 import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,7 +42,7 @@ try:
 except ImportError:
     pyautogui = None
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app"
@@ -75,7 +85,11 @@ SAFE_ROOTS = [
 ALLOWED_APPS: dict[str, list[str]] = {
     "chrome": ["chrome.exe", "google chrome"],
     "google chrome": ["chrome.exe"],
+    "хром": ["chrome.exe"],
+    "гугл хром": ["chrome.exe"],
+    "браузер": ["chrome.exe", "msedge.exe"],
     "edge": ["msedge.exe"],
+    "эдж": ["msedge.exe"],
     "calculator": ["calc.exe"],
     "калькулятор": ["calc.exe"],
     "notepad": ["notepad.exe"],
@@ -84,18 +98,28 @@ ALLOWED_APPS: dict[str, list[str]] = {
     "проводник": ["explorer.exe"],
     "vscode": ["code.cmd", "code.exe", "code"],
     "vs code": ["code.cmd", "code.exe", "code"],
+    "вс код": ["code.cmd", "code.exe", "code"],
     "редактор кода": ["code.cmd", "code.exe", "code"],
     "telegram": ["telegram.exe"],
+    "телеграм": ["telegram.exe"],
+    "телеграмм": ["telegram.exe"],
     "word": ["winword.exe"],
+    "ворд": ["winword.exe"],
     "excel": ["excel.exe"],
+    "эксель": ["excel.exe"],
     "paint": ["mspaint.exe"],
+    "пэинт": ["mspaint.exe"],
     "settings": ["ms-settings:"],
     "настройки": ["ms-settings:"],
+    "параметры": ["ms-settings:"],
+    "диспетчер задач": ["taskmgr.exe"],
 }
 
 PROCESS_KILL_MAP: dict[str, str] = {
     "chrome": "chrome.exe",
     "google chrome": "chrome.exe",
+    "хром": "chrome.exe",
+    "гугл хром": "chrome.exe",
     "edge": "msedge.exe",
     "notepad": "notepad.exe",
     "блокнот": "notepad.exe",
@@ -105,6 +129,76 @@ PROCESS_KILL_MAP: dict[str, str] = {
 }
 
 SHUTDOWN_CALLBACK = None
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.Mod: operator.mod,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def safe_math_eval(expr: str) -> float | None:
+    cleaned = expr.lower()
+    replacements = [
+        ("умножить на", "*"),
+        ("умножь на", "*"),
+        ("разделить на", "/"),
+        ("делить на", "/"),
+        ("поделить на", "/"),
+        ("плюс", "+"),
+        ("прибавить", "+"),
+        ("минус", "-"),
+        ("отнять", "-"),
+        ("в степени", "**"),
+        ("×", "*"),
+        ("÷", "/"),
+        ("х", "*"),
+        ("x", "*"),
+        (",", "."),
+    ]
+    for src, dst in replacements:
+        cleaned = cleaned.replace(src, f" {dst} ")
+    cleaned = re.sub(r"[^0-9+\-*/().%\s]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or not re.search(r"\d", cleaned):
+        return None
+    if not re.search(r"[+\-*/%]", cleaned):
+        return None
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+    except SyntaxError:
+        return None
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+            return float(_SAFE_OPS[type(node.op)](_eval(node.operand)))
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 100:
+                raise ValueError("Слишком большая степень.")
+            return float(_SAFE_OPS[type(node.op)](left, right))
+        raise ValueError("Неподдерживаемое выражение.")
+
+    try:
+        return _eval(tree)
+    except Exception:
+        return None
+
+
+def format_number_ru(val: float) -> str:
+    if abs(val - round(val)) < 1e-9:
+        return f"{int(round(val)):,}".replace(",", " ")
+    return f"{val:,.4f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
 
 
 def validate_web_url(raw: str) -> str:
@@ -127,6 +221,9 @@ def load_or_create_config() -> dict[str, Any]:
                 if not current_url or current_url in ("http://localhost:3000", "http://127.0.0.1:3000"):
                     cfg["webUrl"] = DEFAULT_WEB_URL
                     changed = True
+                if "geminiApiKey" not in cfg:
+                    cfg["geminiApiKey"] = ""
+                    changed = True
                 if changed:
                     CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
                 return cfg
@@ -138,10 +235,15 @@ def load_or_create_config() -> dict[str, Any]:
         "startupEnabled": False,
         "micPrivacyLocked": False,
         "webUrl": DEFAULT_WEB_URL,
+        "geminiApiKey": "",
         "allowedOrigins": sorted(ALLOWED_ORIGINS),
     }
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     return cfg
+
+
+def get_gemini_api_key(cfg: dict[str, Any]) -> str:
+    return (os.environ.get("GEMINI_API_KEY") or str(cfg.get("geminiApiKey") or "")).strip()
 
 
 def resolve_safe_path(raw_path: str) -> Path:
@@ -210,7 +312,7 @@ def launch_app(target: str) -> dict[str, Any]:
         os.startfile(exe)  # type: ignore[attr-defined]
     else:
         subprocess.Popen([exe], shell=False)
-    return {"ok": True, "message": f"Запущено приложение: {target}", "executable": exe}
+    return {"ok": True, "message": f"Открываю {target}.", "executable": exe}
 
 
 def close_app(target: str) -> dict[str, Any]:
@@ -231,10 +333,15 @@ def close_app(target: str) -> dict[str, Any]:
     return {"ok": False, "message": f"Не удалось закрыть {target}: возможно, оно не запущено."}
 
 
-def open_safe_url(raw_url: str) -> dict[str, Any]:
+def open_safe_url(raw_url: str, prefer_chrome: bool = False) -> dict[str, Any]:
     url = validate_web_url(raw_url)
+    if prefer_chrome:
+        chrome_exe = find_executable(["chrome.exe"])
+        if chrome_exe:
+            subprocess.Popen([chrome_exe, url], shell=False)
+            return {"ok": True, "message": f"Открыто в Chrome: {url}", "url": url}
     webbrowser.open(url, new=2)
-    return {"ok": True, "message": f"Открыта страница: {url}"}
+    return {"ok": True, "message": f"Открыта страница: {url}", "url": url}
 
 
 def chrome_search(query: str) -> dict[str, Any]:
@@ -242,12 +349,7 @@ def chrome_search(query: str) -> dict[str, Any]:
     if not q:
         raise ValueError("Пустой поисковый запрос.")
     url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(q)
-    chrome_exe = find_executable(["chrome.exe"])
-    if chrome_exe:
-        subprocess.Popen([chrome_exe, url], shell=False)
-    else:
-        webbrowser.open(url, new=2)
-    return {"ok": True, "message": f"Выполнен поиск в браузере: {q}", "url": url}
+    return open_safe_url(url, prefer_chrome=True)
 
 
 def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
@@ -263,21 +365,28 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
         return launch_app(target)
     if action == "close_app":
         if not confirmed:
-            return {"ok": False, "needsConfirmation": True, "message": "Требуется подтверждение пользователя."}
+            return {
+                "ok": False,
+                "needsConfirmation": True,
+                "pendingCommand": {"action": "close_app", "target": target},
+                "message": f"Подтвердите закрытие приложения «{target}».",
+            }
         return close_app(target)
     if action == "open_url":
-        return open_safe_url(target or query)
+        return open_safe_url(target or query, prefer_chrome=True)
     if action == "chrome_search":
-        return chrome_search(query or target)
+        res = chrome_search(query or target)
+        return {**res, "message": f"Ищу в Google: {query or target}."}
     if action == "create_folder":
         folder = resolve_safe_path(path_str or target)
         folder.mkdir(parents=True, exist_ok=True)
-        return {"ok": True, "message": f"Папка создана: {folder}", "path": str(folder)}
+        return {"ok": True, "message": f"Папка создана: {folder.name}", "path": str(folder)}
     if action == "create_file":
         file_path = resolve_safe_path(path_str or target)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(content, encoding="utf-8")
-        return {"ok": True, "message": f"Файл сохранён: {file_path}", "path": str(file_path)}
+        if not file_path.exists():
+            file_path.write_text(content, encoding="utf-8")
+        return {"ok": True, "message": f"Файл создан: {file_path.name}", "path": str(file_path)}
     if action == "rename_file":
         src = resolve_safe_path(path_str or target)
         if not src.exists():
@@ -286,10 +395,15 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             raise ValueError("Некорректное новое имя файла.")
         dst = resolve_safe_path(str(src.parent / new_name))
         src.rename(dst)
-        return {"ok": True, "message": f"Переименовано в: {dst}", "path": str(dst)}
+        return {"ok": True, "message": f"Переименовано в: {dst.name}", "path": str(dst)}
     if action == "delete_file":
         if not confirmed:
-            return {"ok": False, "needsConfirmation": True, "message": "Удаление требует подтверждения."}
+            return {
+                "ok": False,
+                "needsConfirmation": True,
+                "pendingCommand": {"action": "delete_file", "path": path_str or target},
+                "message": f"Подтвердите удаление «{path_str or target}».",
+            }
         src = resolve_safe_path(path_str or target)
         if not src.exists():
             return {"ok": False, "message": f"Файл не найден: {src}"}
@@ -297,7 +411,7 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             shutil.rmtree(src)
         else:
             src.unlink()
-        return {"ok": True, "message": f"Удалено: {src}"}
+        return {"ok": True, "message": f"Удалено: {src.name}"}
     if action == "search_files":
         needle = (query or target).lower()
         if not needle:
@@ -310,11 +424,13 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
                 for fname in filenames:
                     if needle in fname.lower():
                         matches.append(str(Path(dirpath) / fname))
-                        if len(matches) >= 25:
+                        if len(matches) >= 15:
                             break
-                if len(matches) >= 25:
+                if len(matches) >= 15:
                     break
-        return {"ok": True, "message": f"Найдено файлов: {len(matches)}", "matches": matches}
+        if matches:
+            return {"ok": True, "message": f"Найдено файлов: {len(matches)}", "matches": matches}
+        return {"ok": True, "message": f"Файл «{needle}» не найден на рабочем столе, в документах и загрузках.", "matches": []}
     if action == "open_document":
         doc = resolve_safe_path(path_str or target)
         if not doc.exists():
@@ -323,10 +439,15 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             os.startfile(str(doc))  # type: ignore[attr-defined]
         else:
             webbrowser.open(doc.as_uri())
-        return {"ok": True, "message": f"Открыт документ: {doc}"}
+        return {"ok": True, "message": f"Открыт документ: {doc.name}"}
     if action == "type_text":
         if not confirmed:
-            return {"ok": False, "needsConfirmation": True, "message": "Ввод текста требует подтверждения."}
+            return {
+                "ok": False,
+                "needsConfirmation": True,
+                "pendingCommand": {"action": "type_text", "text": text},
+                "message": f"Подтвердите ввод текста: «{text[:60]}».",
+            }
         if pyautogui is None:
             return {"ok": False, "message": "Пакет pyautogui не установлен."}
         pyautogui.write(text, interval=0.01)
@@ -343,8 +464,8 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
                 shell=False,
                 check=False,
             )
-            return {"ok": True, "message": "Окна свёрнуты."}
-        return {"ok": True, "message": f"Команда управления окном «{win_act}» обработана."}
+            return {"ok": True, "message": "Все окна свёрнуты."}
+        return {"ok": True, "message": f"Команда управления окном «{win_act}» выполнена."}
 
     raise ValueError(f"Неизвестное действие Windows: {action}")
 
@@ -365,67 +486,394 @@ def collect_health(cfg: dict[str, Any]) -> dict[str, Any]:
         "startupEnabled": bool(cfg.get("startupEnabled", False)),
         "hotkey": str(cfg.get("hotkey", "ctrl+alt+j")),
         "webUrl": str(cfg.get("webUrl") or DEFAULT_WEB_URL),
+        "aiConfigured": bool(get_gemini_api_key(cfg)),
+    }
+
+
+def _strip_wake_word(text: str) -> str:
+    t = text.strip()
+    t = re.sub(r"^(?:эй\s+)?(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+", "", t, flags=re.IGNORECASE)
+    return t.strip()
+
+
+def _detect_folder_root(lower: str) -> str:
+    if any(w in lower for w in ("документ", "documents")):
+        return "Documents"
+    if any(w in lower for w in ("загрузк", "downloads")):
+        return "Downloads"
+    return "Desktop"
+
+
+def _sanitize_fs_name(name: str) -> str:
+    cleaned = name.strip().strip("«»\"'.,!?;:")
+    cleaned = re.sub(r'[<>:"/\\|?*]', "_", cleaned).strip()
+    return cleaned[:80]
+
+
+def ask_gemini_local(api_key: str, user_text: str, history: list[dict[str, str]]) -> str | None:
+    """Опциональный прямой запрос к Gemini API с самого Windows (без сайта)."""
+    if not api_key:
+        return None
+    contents: list[dict[str, Any]] = []
+    for item in history[-6:]:
+        role = "model" if item.get("role") == "assistant" else "user"
+        txt = str(item.get("text") or "").strip()
+        if txt:
+            contents.append({"role": role, "parts": [{"text": txt}]})
+    contents.append({"role": "user", "parts": [{"text": user_text}]})
+
+    body = {
+        "system_instruction": {
+            "parts": [
+                {
+                    "text": (
+                        "Ты — JARVIS, персональный голосовой ассистент на Windows. "
+                        "Отвечай исключительно на русском языке, кратко (1–3 предложения), "
+                        "естественно, уверенно и по делу — ответ будет озвучен голосом."
+                    )
+                }
+            ]
+        },
+        "contents": contents,
+        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 300},
+    }
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        candidates = data.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+        reply = "".join(str(p.get("text") or "") for p in parts).strip()
+        return reply or None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            return "Превышен лимит запросов к ИИ. Подождите несколько секунд и повторите."
+        return None
+    except Exception:
+        return None
+
+
+def handle_voice_command(raw_text: str, cfg: dict[str, Any], history: list[dict[str, str]]) -> dict[str, Any]:
+    original = (raw_text or "").strip()
+    if not original:
+        return {"ok": False, "reply": "Я вас не расслышал. Повторите, пожалуйста.", "source": "local"}
+
+    text = _strip_wake_word(original)
+    lower = text.lower()
+
+    # 1. Приветствия и базовый диалог
+    if not text or re.fullmatch(r"(привет|здравствуй|здравствуйте|хай|добрый день|доброе утро|добрый вечер|на связи|ты тут|слушаешь)[!.?]*", lower):
+        return {"ok": True, "reply": "Слушаю вас. Чем могу помочь на компьютере?", "source": "local"}
+
+    if re.search(r"(кто ты|как тебя зовут|что ты умеешь)", lower):
+        return {
+            "ok": True,
+            "reply": (
+                "Я Джарвис — ваш голосовой помощник прямо на Windows. "
+                "Могу открывать и закрывать программы, искать в Google и на YouTube, "
+                "создавать папки и файлы, находить документы, считать и показывать нагрузку системы."
+            ),
+            "source": "local",
+        }
+
+    if re.search(r"(спасибо|благодарю|молодец|отлично|красавчик)", lower):
+        return {"ok": True, "reply": "Всегда к вашим услугам.", "source": "local"}
+
+    # 2. Время и дата
+    if re.search(r"(который час|сколько времени|текущее время|время сейчас)", lower):
+        now = datetime.datetime.now()
+        return {"ok": True, "reply": f"Сейчас {now.strftime('%H:%M')}.", "source": "local"}
+
+    if re.search(r"(какое сегодня число|какая дата|сегодняшняя дата|день недели)", lower):
+        now = datetime.datetime.now()
+        days = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+        months = [
+            "января", "февраля", "марта", "апреля", "мая", "июня",
+            "июля", "августа", "сентября", "октября", "ноября", "декабря",
+        ]
+        return {
+            "ok": True,
+            "reply": f"Сегодня {days[now.weekday()]}, {now.day} {months[now.month - 1]} {now.year} года.",
+            "source": "local",
+        }
+
+    # 3. YouTube с поиском или без
+    yt_search = re.search(r"(?:youtube|ютуб|ютюб).*?(?:найди|поиск|видео|включи)\s+(.+)$", text, flags=re.IGNORECASE)
+    if yt_search:
+        q = yt_search.group(1).strip()
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q)
+        open_safe_url(url, prefer_chrome=True)
+        return {"ok": True, "reply": f"Открываю YouTube и ищу «{q}».", "source": "windows", "action": "open_url"}
+
+    if re.search(r"\b(открой|запусти|включи)\s+(?:youtube|ютуб|ютюб)\b", lower):
+        open_safe_url("https://www.youtube.com", prefer_chrome=True)
+        return {"ok": True, "reply": "Открываю YouTube.", "source": "windows", "action": "open_url"}
+
+    # 4. Безопасный калькулятор
+    calc_match = re.search(r"(?:посчитай|вычисли|сколько будет)\s+(.+)$", lower)
+    math_candidate = calc_match.group(1) if calc_match else lower
+    if calc_match or re.fullmatch(r"[\d\s+\-*/().,×÷]+", lower):
+        val = safe_math_eval(math_candidate)
+        if val is not None:
+            formatted = format_number_ru(val)
+            return {"ok": True, "reply": f"Результат: {formatted}.", "source": "local"}
+
+    # 5. Закрытие приложений (всегда с подтверждением!)
+    close_match = re.search(r"(?:закрой|заверши|выключи)\s+(.+)$", lower)
+    if close_match:
+        cand = close_match.group(1).strip().rstrip(".,!?")
+        for app_key in sorted(PROCESS_KILL_MAP.keys(), key=len, reverse=True):
+            if app_key in cand:
+                res = execute_action({"action": "close_app", "target": app_key}, confirmed=False)
+                return {
+                    "ok": True,
+                    "reply": res["message"],
+                    "needsConfirmation": True,
+                    "pendingCommand": res.get("pendingCommand"),
+                    "source": "windows",
+                }
+
+    # 6. Создание папки
+    folder_match = re.search(
+        r"создай\s+папк[уи]\s+(?:(?:на\s+рабочем\s+столе|в\s+документах|в\s+загрузках)\s+)?(?:с\s+названием\s+|под\s+названием\s+|назови\s+)?(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if folder_match:
+        root_name = _detect_folder_root(lower)
+        raw_name = folder_match.group(1)
+        raw_name = re.sub(r"\s*(на\s+рабочем\s+столе|в\s+документах|в\s+загрузках)\s*$", "", raw_name, flags=re.IGNORECASE)
+        folder_name = _sanitize_fs_name(raw_name)
+        if folder_name:
+            res = execute_action({"action": "create_folder", "path": f"{root_name}/{folder_name}"}, confirmed=True)
+            where = "на рабочем столе" if root_name == "Desktop" else ("в документах" if root_name == "Documents" else "в загрузках")
+            return {"ok": res["ok"], "reply": f"Папка «{folder_name}» создана {where}.", "source": "windows", "path": res.get("path")}
+
+    # 7. Создание текстового файла / документа
+    file_match = re.search(
+        r"создай\s+(?:текстовый\s+)?(?:файл|документ)\s+(?:с\s+названием\s+|под\s+названием\s+)?(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if file_match:
+        root_name = _detect_folder_root(lower)
+        raw_name = file_match.group(1)
+        raw_name = re.sub(r"\s*(на\s+рабочем\s+столе|в\s+документах|в\s+загрузках)\s*$", "", raw_name, flags=re.IGNORECASE)
+        fname = _sanitize_fs_name(raw_name)
+        if fname:
+            if "." not in fname:
+                fname += ".txt"
+            res = execute_action({"action": "create_file", "path": f"{root_name}/{fname}", "content": ""}, confirmed=True)
+            return {"ok": res["ok"], "reply": f"Файл «{fname}» создан.", "source": "windows", "path": res.get("path")}
+
+    # 8. Поиск файлов на ПК
+    find_file_match = re.search(r"найди\s+файл\s+(.+)$", text, flags=re.IGNORECASE)
+    if find_file_match:
+        q = _sanitize_fs_name(find_file_match.group(1))
+        if q:
+            res = execute_action({"action": "search_files", "query": q}, confirmed=True)
+            matches = res.get("matches") or []
+            if matches:
+                first_names = ", ".join(Path(m).name for m in matches[:3])
+                return {
+                    "ok": True,
+                    "reply": f"Найдено {len(matches)}: {first_names}.",
+                    "matches": matches,
+                    "source": "windows",
+                }
+            return {"ok": True, "reply": f"Файл «{q}» не найден.", "source": "windows"}
+
+    # 9. Поиск в Google
+    search_match = re.search(r"(?:найди\s+в\s+интернете|найди\s+в\s+гугл[е]?|погугли|поищи|найди\s+информацию\s+о|найди)\s+(.+)$", text, flags=re.IGNORECASE)
+    if search_match:
+        q = search_match.group(1).strip().rstrip(".,!?")
+        if q:
+            chrome_search(q)
+            return {"ok": True, "reply": f"Открываю поиск Google по запросу «{q}».", "source": "windows", "action": "chrome_search"}
+
+    # 10. Свернуть окна
+    if re.search(r"(сверни\s+.*окн|покажи\s+рабочий\s+стол|свернуть\s+всё|свернуть\s+все)", lower):
+        res = execute_action({"action": "manage_window", "windowAction": "minimize"}, confirmed=True)
+        return {"ok": res["ok"], "reply": res["message"], "source": "windows"}
+
+    # 11. Состояние ПК
+    if re.search(r"(состояние\s+компьютера|нагрузка|процессор|сколько\s+памяти|оперативк|статус\s+системы)", lower):
+        h = collect_health(cfg)
+        parts = [f"Система {h['platform']}"]
+        if h["cpuPercent"] is not None:
+            parts.append(f"процессор {h['cpuPercent']}%")
+        if h["ramPercent"] is not None:
+            parts.append(f"память {h['ramPercent']}% ({h['ramUsedGb']} из {h['ramTotalGb']} ГБ)")
+        return {"ok": True, "reply": ", ".join(parts) + ".", "source": "windows", "info": h}
+
+    # 12. Запуск приложений из белого списка
+    open_match = re.search(r"(?:открой|запусти|включи|открыть)\s+(.+)$", lower)
+    if open_match:
+        target_phrase = open_match.group(1).strip().rstrip(".,!?")
+        if target_phrase in ("гугл", "google"):
+            open_safe_url("https://www.google.com", prefer_chrome=True)
+            return {"ok": True, "reply": "Открываю Google.", "source": "windows"}
+        if target_phrase in ("гитхаб", "github"):
+            open_safe_url("https://github.com", prefer_chrome=True)
+            return {"ok": True, "reply": "Открываю GitHub.", "source": "windows"}
+        for app_key in sorted(ALLOWED_APPS.keys(), key=len, reverse=True):
+            if app_key in target_phrase:
+                try:
+                    res = launch_app(app_key)
+                    return {"ok": res["ok"], "reply": res["message"], "source": "windows"}
+                except Exception as exc:
+                    return {"ok": False, "reply": str(exc), "source": "windows"}
+
+    # 13. Опциональный прямой ИИ-ответ (если настроен GEMINI_API_KEY в Windows / config.json)
+    api_key = get_gemini_api_key(cfg)
+    if api_key:
+        ai_reply = ask_gemini_local(api_key, text, history)
+        if ai_reply:
+            return {"ok": True, "reply": ai_reply, "source": "ai"}
+
+    return {
+        "ok": True,
+        "reply": (
+            "Эта команда требует ИИ-модуля. Локальные команды Windows уже работают: "
+            "попробуйте «открой Chrome», «создай папку Projects», «открой YouTube и найди музыку» "
+            "или «сколько будет 125 умножить на 48». "
+            "Для свободного общения добавьте свой ключ geminiApiKey в файл config.json."
+        ),
+        "source": "local",
     }
 
 
 def render_local_panel(cfg: dict[str, Any]) -> bytes:
     token_json = json.dumps(str(cfg.get("token") or ""))
-    web_url_json = json.dumps(str(cfg.get("webUrl") or DEFAULT_WEB_URL))
     hotkey_json = json.dumps(str(cfg.get("hotkey") or "ctrl+alt+j"))
     config_path_json = json.dumps(str(CONFIG_PATH))
     version_json = json.dumps(VERSION)
+    ai_ready_json = json.dumps(bool(get_gemini_api_key(cfg)))
 
     html = f"""<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JARVIS Assistant — Панель Windows</title>
+  <title>JARVIS Assistant — Windows</title>
   <style>
     * {{ box-sizing: border-box; }}
+    :root {{
+      --bg: #07090d;
+      --surface: rgba(13, 17, 23, 0.94);
+      --border: rgba(51, 65, 85, 0.7);
+      --cyan: #38bdf8;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }}
     body {{
       margin: 0;
       min-height: 100vh;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at 50% 0%, #0d2138 0%, #07090d 55%);
-      color: #e2e8f0;
-      padding: 28px;
+      background: radial-gradient(circle at 50% 8%, #0d243b 0%, var(--bg) 52%);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
     }}
-    .wrap {{ max-width: 920px; margin: 0 auto; }}
-    header {{ display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }}
-    h1 {{ font-size: 26px; margin: 0; letter-spacing: -0.02em; color: #f8fafc; }}
-    .sub {{ font-size: 13px; color: #94a3b8; margin-top: 4px; }}
-    .status {{ font-size: 13px; color: #38bdf8; font-weight: 600; white-space: nowrap; }}
-    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 16px; }}
-    .card {{
-      background: rgba(13, 17, 23, 0.92);
-      border: 1px solid rgba(51, 65, 85, 0.75);
-      border-radius: 16px;
-      padding: 20px;
+    header {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 22px;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.45);
+      background: rgba(7, 9, 13, 0.75);
     }}
-    .card h2 {{ font-size: 15px; margin: 0 0 12px; color: #f1f5f9; }}
-    label {{ display: block; font-size: 12px; color: #94a3b8; margin-bottom: 6px; }}
-    input {{
-      width: 100%;
-      background: #070b10;
-      color: #f1f5f9;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px 12px;
+    .brand {{ display: flex; align-items: center; gap: 10px; }}
+    .dot {{ width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 12px var(--cyan); }}
+    .brand h1 {{ font-size: 16px; margin: 0; letter-spacing: 0.04em; }}
+    .brand span {{ font-size: 12px; color: var(--muted); }}
+    .header-actions {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
+    main {{
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 0;
+      min-height: 0;
+    }}
+    @media (max-width: 860px) {{
+      main {{ grid-template-columns: 1fr; }}
+      aside {{ border-left: none; border-top: 1px solid rgba(51, 65, 85, 0.45); }}
+    }}
+    .center {{
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 22px 20px;
+      gap: 18px;
+      min-height: 0;
+    }}
+    .orb-wrap {{
+      position: relative;
+      width: 176px;
+      height: 176px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+    }}
+    .orb-ring {{
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1.5px solid rgba(56, 189, 248, 0.35);
+      transition: transform 0.25s, border-color 0.25s, box-shadow 0.25s;
+    }}
+    .orb-core {{
+      width: 124px;
+      height: 124px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 38% 32%, #7dd3fc 0%, #0284c7 48%, #07192b 100%);
+      box-shadow: 0 0 42px rgba(56, 189, 248, 0.42), inset 0 0 24px rgba(186, 230, 253, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
       font-size: 13px;
-      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      outline: none;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: #f8fafc;
+      transition: transform 0.2s, box-shadow 0.2s;
     }}
-    input:focus {{ border-color: #38bdf8; }}
-    .row {{ display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }}
+    .orb-wrap.listening .orb-ring {{
+      border-color: #38bdf8;
+      box-shadow: 0 0 38px rgba(56, 189, 248, 0.55);
+      animation: pulse 1.2s ease-in-out infinite;
+    }}
+    .orb-wrap.speaking .orb-ring {{
+      border-color: #7dd3fc;
+      box-shadow: 0 0 44px rgba(125, 211, 252, 0.65);
+      animation: pulse 0.75s ease-in-out infinite;
+    }}
+    .orb-wrap.thinking .orb-core {{ opacity: 0.85; }}
+    @keyframes pulse {{
+      0%, 100% {{ transform: scale(1); }}
+      50% {{ transform: scale(1.09); }}
+    }}
+    .state-label {{ font-size: 13px; color: #bae6fd; font-weight: 600; min-height: 18px; text-align: center; }}
+    .hint {{ font-size: 12px; color: var(--muted); text-align: center; max-width: 520px; }}
+    .mic-row {{ display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }}
     button {{
       cursor: pointer;
       border: 1px solid #334155;
       background: #111827;
       color: #e2e8f0;
       border-radius: 10px;
-      padding: 9px 14px;
-      font-size: 13px;
+      padding: 8px 13px;
+      font-size: 12px;
       font-weight: 600;
       transition: background 0.15s, border-color 0.15s;
     }}
@@ -434,109 +882,336 @@ def render_local_panel(cfg: dict[str, Any]) -> bytes:
       background: #38bdf8;
       border-color: #38bdf8;
       color: #07090d;
+      padding: 9px 18px;
+      font-size: 13px;
     }}
     button.primary:hover {{ background: #7dd3fc; }}
+    button.active {{ border-color: #38bdf8; color: #38bdf8; }}
     button.danger {{ border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }}
-    .quick {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }}
-    .meta {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; color: #cbd5e1; }}
-    .meta div span {{ display: block; font-size: 11px; color: #64748b; }}
-    .msg {{
-      margin-top: 12px;
-      min-height: 20px;
-      font-size: 12px;
-      color: #38bdf8;
+    .chat {{
+      width: 100%;
+      max-width: 720px;
+      flex: 1;
+      min-height: 170px;
+      max-height: 320px;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }}
-    .msg.err {{ color: #fca5a5; }}
-    .path {{ font-size: 11px; color: #64748b; margin-top: 8px; word-break: break-all; font-family: ui-monospace, Consolas, monospace; }}
+    .msg {{
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      max-width: 88%;
+      word-break: break-word;
+    }}
+    .msg.user {{ align-self: flex-end; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.3); color: #e0f2fe; }}
+    .msg.assistant {{ align-self: flex-start; background: #0d131c; border: 1px solid rgba(51, 65, 85, 0.6); color: #e2e8f0; }}
+    .msg .matches {{ margin-top: 6px; font-size: 11px; color: #94a3b8; font-family: ui-monospace, Consolas, monospace; }}
+    .confirm-bar {{ display: flex; gap: 8px; margin-top: 8px; }}
+    .input-row {{
+      width: 100%;
+      max-width: 720px;
+      display: flex;
+      gap: 8px;
+    }}
+    input, select {{
+      background: #070b10;
+      color: #f1f5f9;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+      outline: none;
+    }}
+    input:focus, select:focus {{ border-color: #38bdf8; }}
+    .input-row input {{ flex: 1; }}
+    aside {{
+      border-left: 1px solid rgba(51, 65, 85, 0.45);
+      background: rgba(10, 14, 20, 0.85);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }}
+    .panel {{
+      border: 1px solid rgba(51, 65, 85, 0.55);
+      border-radius: 12px;
+      padding: 12px;
+      background: rgba(13, 17, 23, 0.85);
+    }}
+    .panel h3 {{ font-size: 12px; margin: 0 0 10px; color: #cbd5e1; text-transform: uppercase; letter-spacing: 0.05em; }}
+    .kv {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }}
+    .kv span {{ display: block; font-size: 10px; color: #64748b; }}
+    .quick-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }}
+    .voice-ctrl {{ display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: #94a3b8; }}
+    .voice-ctrl select {{ width: 100%; font-size: 12px; padding: 6px 8px; }}
+    .path {{ font-size: 10px; color: #64748b; word-break: break-all; font-family: ui-monospace, Consolas, monospace; margin-top: 6px; }}
+    input[type="range"] {{ padding: 0; accent-color: #38bdf8; width: 100%; }}
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
+  <header>
+    <div class="brand">
+      <div class="dot"></div>
       <div>
         <h1>JARVIS Assistant</h1>
-        <div class="sub" id="subtitle">Локальный сервис Windows · Ctrl+Alt+J</div>
+        <span id="headerMeta">Локальный голосовой ассистент Windows</span>
       </div>
-      <div class="status" id="statusText">● Мост Windows активен</div>
-    </header>
-
-    <div class="card" style="margin-bottom: 16px;">
-      <h2>Голосовой веб-интерфейс JARVIS</h2>
-      <label for="webUrl">Адрес веб-интерфейса (dev или опубликованный URL JARVIS)</label>
-      <input id="webUrl" type="url" placeholder="https://..." />
-      <div class="row">
-        <button class="primary" id="openWebBtn" type="button">Открыть голосовой JARVIS</button>
-        <button id="saveUrlBtn" type="button">Сохранить адрес</button>
-      </div>
-      <div class="msg" id="webMsg"></div>
     </div>
+    <div class="header-actions">
+      <button id="muteBtn" type="button">Звук: Вкл</button>
+      <button id="stopSpeakBtn" type="button">Стоп голос</button>
+      <button class="danger" id="shutdownBtn" type="button">Выход</button>
+    </div>
+  </header>
 
-    <div class="grid">
-      <div class="card">
-        <h2>Токен сопряжения (Bearer)</h2>
-        <label for="tokenInput">Вставьте этот токен в веб-интерфейсе JARVIS → Мост Windows</label>
-        <input id="tokenInput" type="text" readonly />
-        <div class="row">
-          <button id="copyTokenBtn" type="button">Копировать токен</button>
-        </div>
-        <div class="path" id="configPath"></div>
+  <main>
+    <section class="center">
+      <div class="orb-wrap" id="orb" title="Нажмите, чтобы говорить (или Пробел)">
+        <div class="orb-ring"></div>
+        <div class="orb-core" id="orbText">JARVIS</div>
       </div>
 
-      <div class="card">
-        <h2>Состояние компьютера</h2>
-        <div class="meta">
+      <div class="state-label" id="stateLabel">Готов к команде</div>
+
+      <div class="mic-row">
+        <button class="primary" id="micBtn" type="button">Говорить (микрофон)</button>
+        <button id="testVoiceBtn" type="button">Проверить голос</button>
+      </div>
+
+      <div class="hint">
+        Работает прямо в Windows без сайта. Скажите: «открой Chrome», «открой YouTube и найди музыку», «создай папку Projects на рабочем столе», «сколько будет 125 умножить на 48» или «найди файл отчёт».
+      </div>
+
+      <div class="chat" id="chat"></div>
+
+      <form class="input-row" id="cmdForm">
+        <input id="cmdInput" type="text" placeholder="Или напишите команду по-русски и нажмите Enter…" autocomplete="off" />
+        <button class="primary" type="submit">Выполнить</button>
+      </form>
+    </section>
+
+    <aside>
+      <div class="panel">
+        <h3>Голос и озвучка</h3>
+        <div class="voice-ctrl">
+          <label for="voiceSelect">Мужской русский голос</label>
+          <select id="voiceSelect"></select>
+          <label for="volRange">Громкость: <span id="volVal">100%</span></label>
+          <input id="volRange" type="range" min="0" max="1" step="0.05" value="1" />
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Компьютер</h3>
+        <div class="kv">
           <div><span>Система</span><strong id="sysPlatform">—</strong></div>
-          <div><span>Имя ПК</span><strong id="sysHost">—</strong></div>
+          <div><span>ПК</span><strong id="sysHost">—</strong></div>
           <div><span>CPU</span><strong id="sysCpu">—</strong></div>
           <div><span>ОЗУ</span><strong id="sysRam">—</strong></div>
         </div>
-        <div class="row" style="margin-top: 16px;">
-          <button id="refreshBtn" type="button">Обновить</button>
-          <button class="danger" id="shutdownBtn" type="button">Остановить JARVIS</button>
+        <div style="margin-top: 8px; display: flex; gap: 6px;">
+          <button id="refreshBtn" type="button" style="flex: 1;">Обновить</button>
         </div>
       </div>
-    </div>
 
-    <div class="card">
-      <h2>Быстрые команды Windows (работают локально без интернета)</h2>
-      <div class="quick">
-        <button type="button" data-action="launch_app" data-target="chrome">Открыть Chrome</button>
-        <button type="button" data-action="launch_app" data-target="calculator">Калькулятор</button>
-        <button type="button" data-action="launch_app" data-target="notepad">Блокнот</button>
-        <button type="button" data-action="launch_app" data-target="vscode">VS Code</button>
-        <button type="button" data-action="launch_app" data-target="explorer">Проводник</button>
-        <button type="button" data-action="create_folder" data-path="Desktop/Projects">Папка Projects</button>
+      <div class="panel">
+        <h3>Быстрые действия</h3>
+        <div class="quick-grid">
+          <button type="button" data-quick="открой chrome">Chrome</button>
+          <button type="button" data-quick="открой калькулятор">Калькулятор</button>
+          <button type="button" data-quick="открой блокнот">Блокнот</button>
+          <button type="button" data-quick="открой vs code">VS Code</button>
+          <button type="button" data-quick="открой проводник">Проводник</button>
+          <button type="button" data-quick="создай папку Projects на рабочем столе">Папка Projects</button>
+          <button type="button" data-quick="сверни все окна">Свернуть окна</button>
+          <button type="button" data-quick="состояние компьютера">Статус ПК</button>
+        </div>
       </div>
-      <div class="row" style="margin-top: 14px;">
-        <input id="searchQuery" type="text" placeholder="Поиск в Google (например: новости ИИ)" style="flex: 1; min-width: 200px;" />
-        <button id="searchBtn" type="button">Найти в Google</button>
+
+      <div class="panel">
+        <h3>Режим ИИ</h3>
+        <div style="font-size: 11px; color: #94a3b8; line-height: 1.45;" id="aiStatusText"></div>
+        <div class="path" id="configPath"></div>
       </div>
-      <div class="msg" id="actionMsg"></div>
-    </div>
-  </div>
+    </aside>
+  </main>
 
   <script>
     const TOKEN = {token_json};
-    const INITIAL_URL = {web_url_json};
     const HOTKEY = {hotkey_json};
     const CFG_PATH = {config_path_json};
     const VER = {version_json};
+    const AI_READY = {ai_ready_json};
 
-    const webUrlEl = document.getElementById('webUrl');
-    const tokenEl = document.getElementById('tokenInput');
-    const cfgPathEl = document.getElementById('configPath');
-    const subtitleEl = document.getElementById('subtitle');
-    const webMsgEl = document.getElementById('webMsg');
-    const actionMsgEl = document.getElementById('actionMsg');
+    const chatEl = document.getElementById('chat');
+    const orbEl = document.getElementById('orb');
+    const orbTextEl = document.getElementById('orbText');
+    const stateEl = document.getElementById('stateLabel');
+    const micBtn = document.getElementById('micBtn');
+    const muteBtn = document.getElementById('muteBtn');
+    const voiceSelect = document.getElementById('voiceSelect');
+    const volRange = document.getElementById('volRange');
+    const volVal = document.getElementById('volVal');
+    const cmdInput = document.getElementById('cmdInput');
 
-    webUrlEl.value = INITIAL_URL;
-    tokenEl.value = TOKEN;
-    cfgPathEl.textContent = 'Конфигурация: ' + CFG_PATH;
-    subtitleEl.textContent = 'Локальный сервис Windows v' + VER + ' · Горячая клавиша: ' + HOTKEY;
+    document.getElementById('headerMeta').textContent = 'Windows v' + VER + ' · Горячая клавиша: ' + HOTKEY;
+    document.getElementById('configPath').textContent = CFG_PATH;
+    document.getElementById('aiStatusText').textContent = AI_READY
+      ? 'Прямой ИИ-модуль активен (ключ найден в системе/config.json).'
+      : 'Локальные команды Windows работают без ключей и без интернета. Для свободных ответов ИИ добавьте "geminiApiKey" в config.json.';
 
-    function setMsg(el, text, isErr) {{
-      el.textContent = text;
-      el.className = isErr ? 'msg err' : 'msg';
+    let muted = false;
+    let volume = 1;
+    let listening = false;
+    let busy = false;
+    let history = [];
+    let recognition = null;
+    let selectedVoiceURI = '';
+
+    function setState(mode, label) {{
+      orbEl.className = 'orb-wrap' + (mode ? ' ' + mode : '');
+      stateEl.textContent = label;
+      if (mode === 'listening') {{
+        orbTextEl.textContent = 'СЛУШАЮ';
+        micBtn.textContent = 'Остановить микрофон';
+        micBtn.className = 'primary active';
+      }} else if (mode === 'speaking') {{
+        orbTextEl.textContent = 'ГОВОРЮ';
+        micBtn.textContent = 'Говорить (микрофон)';
+        micBtn.className = 'primary';
+      }} else if (mode === 'thinking') {{
+        orbTextEl.textContent = 'ДУМАЮ';
+      }} else {{
+        orbTextEl.textContent = 'JARVIS';
+        micBtn.textContent = 'Говорить (микрофон)';
+        micBtn.className = 'primary';
+      }}
+    }}
+
+    function loadVoices() {{
+      if (!('speechSynthesis' in window)) return;
+      const voices = window.speechSynthesis.getVoices();
+      const ru = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('ru'));
+      const list = ru.length ? ru : voices;
+      voiceSelect.textContent = '';
+      list.forEach((v) => {{
+        const opt = document.createElement('option');
+        opt.value = v.voiceURI;
+        opt.textContent = v.name + ' (' + v.lang + ')';
+        voiceSelect.appendChild(opt);
+      }});
+      const malePref = list.find((v) => /pavel|dmitr|maxim|yuri|male|антон|павел|дмитрий|иван/i.test(v.name));
+      if (malePref) {{
+        selectedVoiceURI = malePref.voiceURI;
+        voiceSelect.value = malePref.voiceURI;
+      }} else if (list[0]) {{
+        selectedVoiceURI = list[0].voiceURI;
+        voiceSelect.value = list[0].voiceURI;
+      }}
+    }}
+
+    if ('speechSynthesis' in window) {{
+      loadVoices();
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }}
+
+    voiceSelect.addEventListener('change', () => {{
+      selectedVoiceURI = voiceSelect.value;
+    }});
+
+    volRange.addEventListener('input', () => {{
+      volume = Number(volRange.value);
+      volVal.textContent = Math.round(volume * 100) + '%';
+    }});
+
+    muteBtn.addEventListener('click', () => {{
+      muted = !muted;
+      muteBtn.textContent = muted ? 'Звук: Выкл' : 'Звук: Вкл';
+      if (muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+    }});
+
+    function stopSpeaking() {{
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      if (!listening && !busy) setState('', 'Готов к команде');
+    }}
+
+    document.getElementById('stopSpeakBtn').addEventListener('click', stopSpeaking);
+
+    function speak(text) {{
+      if (muted || !text || !('speechSynthesis' in window)) {{
+        if (!listening && !busy) setState('', 'Готов к команде');
+        return;
+      }}
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'ru-RU';
+      utter.rate = 1.03;
+      utter.pitch = 0.94;
+      utter.volume = volume;
+      const voices = window.speechSynthesis.getVoices();
+      const match = voices.find((v) => v.voiceURI === selectedVoiceURI);
+      if (match) utter.voice = match;
+      utter.onstart = () => setState('speaking', 'Говорю…');
+      utter.onend = () => {{ if (!listening && !busy) setState('', 'Готов к команде'); }};
+      utter.onerror = () => {{ if (!listening && !busy) setState('', 'Готов к команде'); }};
+      window.speechSynthesis.speak(utter);
+    }}
+
+    function addMsg(role, text, extra) {{
+      const div = document.createElement('div');
+      div.className = 'msg ' + role;
+      div.textContent = text;
+
+      if (extra && Array.isArray(extra.matches) && extra.matches.length) {{
+        const list = document.createElement('div');
+        list.className = 'matches';
+        extra.matches.slice(0, 8).forEach((m) => {{
+          const line = document.createElement('div');
+          line.textContent = '• ' + m;
+          list.appendChild(line);
+        }});
+        div.appendChild(list);
+      }}
+
+      if (extra && extra.needsConfirmation && extra.pendingCommand) {{
+        const bar = document.createElement('div');
+        bar.className = 'confirm-bar';
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'danger';
+        okBtn.textContent = 'Подтвердить';
+        okBtn.addEventListener('click', async () => {{
+          bar.remove();
+          const res = await api('/action', {{
+            method: 'POST',
+            body: JSON.stringify({{ command: extra.pendingCommand, confirmed: true }})
+          }});
+          addMsg('assistant', res.message || 'Выполнено.');
+          speak(res.message || 'Выполнено.');
+        }});
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = 'Отмена';
+        cancelBtn.addEventListener('click', () => {{
+          bar.remove();
+          addMsg('assistant', 'Действие отменено.');
+        }});
+        bar.appendChild(okBtn);
+        bar.appendChild(cancelBtn);
+        div.appendChild(bar);
+      }}
+
+      chatEl.appendChild(div);
+      chatEl.scrollTop = chatEl.scrollHeight;
     }}
 
     async function api(path, opts) {{
@@ -560,94 +1235,134 @@ def render_local_panel(cfg: dict[str, Any]) -> bytes:
         document.getElementById('sysRam').textContent = h.ramPercent != null
           ? h.ramPercent + '% (' + h.ramUsedGb + '/' + h.ramTotalGb + ' ГБ)'
           : '—';
-      }} catch (err) {{
-        document.getElementById('statusText').textContent = '● Нет связи с мостом';
-      }}
-    }}
-
-    async function saveUrl() {{
-      const url = webUrlEl.value.trim();
-      const data = await api('/config', {{
-        method: 'POST',
-        body: JSON.stringify({{ webUrl: url }})
-      }});
-      setMsg(webMsgEl, 'Адрес сохранён: ' + data.webUrl, false);
-      return data.webUrl;
-    }}
-
-    document.getElementById('saveUrlBtn').addEventListener('click', async () => {{
-      try {{ await saveUrl(); }} catch (err) {{ setMsg(webMsgEl, err.message, true); }}
-    }});
-
-    document.getElementById('openWebBtn').addEventListener('click', async () => {{
-      try {{
-        const url = await saveUrl();
-        const res = await api('/action', {{
-          method: 'POST',
-          body: JSON.stringify({{ command: {{ action: 'open_url', target: url }}, confirmed: true }})
-        }});
-        setMsg(webMsgEl, res.message || 'Открыто в браузере.', false);
-      }} catch (err) {{
-        setMsg(webMsgEl, err.message, true);
-      }}
-    }});
-
-    document.getElementById('copyTokenBtn').addEventListener('click', async () => {{
-      try {{
-        await navigator.clipboard.writeText(TOKEN);
-        setMsg(webMsgEl, 'Токен скопирован в буфер обмена.', false);
       }} catch {{
-        tokenEl.select();
-        document.execCommand('copy');
-        setMsg(webMsgEl, 'Токен скопирован.', false);
+        setState('', 'Нет связи с локальным мостом');
       }}
-    }});
+    }}
 
-    document.querySelectorAll('button[data-action]').forEach((btn) => {{
-      btn.addEventListener('click', async () => {{
-        const cmd = {{ action: btn.dataset.action }};
-        if (btn.dataset.target) cmd.target = btn.dataset.target;
-        if (btn.dataset.path) cmd.path = btn.dataset.path;
-        try {{
-          const res = await api('/action', {{
-            method: 'POST',
-            body: JSON.stringify({{ command: cmd, confirmed: true }})
-          }});
-          setMsg(actionMsgEl, res.message || 'Выполнено.', !res.ok);
-        }} catch (err) {{
-          setMsg(actionMsgEl, err.message, true);
-        }}
-      }});
-    }});
-
-    document.getElementById('searchBtn').addEventListener('click', async () => {{
-      const q = document.getElementById('searchQuery').value.trim();
-      if (!q) return setMsg(actionMsgEl, 'Введите поисковый запрос.', true);
+    async function runCommand(text) {{
+      const cmd = (text || '').trim();
+      if (!cmd || busy) return;
+      stopSpeaking();
+      busy = true;
+      setState('thinking', 'Выполняю…');
+      addMsg('user', cmd);
+      history.push({{ role: 'user', text: cmd }});
       try {{
-        const res = await api('/action', {{
+        const res = await api('/command', {{
           method: 'POST',
-          body: JSON.stringify({{ command: {{ action: 'chrome_search', query: q }}, confirmed: true }})
+          body: JSON.stringify({{ text: cmd, history: history.slice(-6) }})
         }});
-        setMsg(actionMsgEl, res.message || 'Поиск выполнен.', !res.ok);
+        const reply = res.reply || res.message || 'Готово.';
+        addMsg('assistant', reply, res);
+        history.push({{ role: 'assistant', text: reply }});
+        busy = false;
+        speak(reply);
       }} catch (err) {{
-        setMsg(actionMsgEl, err.message, true);
+        busy = false;
+        const msg = 'Ошибка: ' + err.message;
+        addMsg('assistant', msg);
+        setState('', 'Готов к команде');
       }}
+    }}
+
+    function toggleMic() {{
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {{
+        addMsg('assistant', 'Распознавание речи не поддерживается этим браузером. Используйте Chrome или Edge.');
+        return;
+      }}
+      if (listening && recognition) {{
+        recognition.stop();
+        return;
+      }}
+      stopSpeaking();
+      recognition = new SR();
+      recognition.lang = 'ru-RU';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      let finalTranscript = '';
+
+      recognition.onstart = () => {{
+        listening = true;
+        setState('listening', 'Слушаю… говорите по-русски');
+      }};
+
+      recognition.onresult = (event) => {{
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {{
+          const t = event.results[i][0].transcript;
+          if (event.results[i].isFinal) finalTranscript += t;
+          else interim += t;
+        }}
+        if (interim) setState('listening', '«' + interim.trim() + '»');
+      }};
+
+      recognition.onerror = (event) => {{
+        listening = false;
+        if (event.error === 'not-allowed') {{
+          addMsg('assistant', 'Разрешите доступ к микрофону для окна JARVIS (значок замка/микрофона вверху).');
+        }} else if (event.error !== 'no-speech' && event.error !== 'aborted') {{
+          addMsg('assistant', 'Ошибка микрофона: ' + event.error);
+        }}
+        setState('', 'Готов к команде');
+      }};
+
+      recognition.onend = () => {{
+        listening = false;
+        const heard = finalTranscript.trim();
+        if (heard) runCommand(heard);
+        else if (!busy) setState('', 'Готов к команде');
+      }};
+
+      try {{
+        recognition.start();
+      }} catch {{
+        listening = false;
+        setState('', 'Готов к команде');
+      }}
+    }}
+
+    orbEl.addEventListener('click', toggleMic);
+    micBtn.addEventListener('click', toggleMic);
+
+    document.getElementById('testVoiceBtn').addEventListener('click', () => {{
+      speak('Джарвис на связи. Голосовой модуль и управление Windows работают штатно.');
+    }});
+
+    document.getElementById('cmdForm').addEventListener('submit', (e) => {{
+      e.preventDefault();
+      const val = cmdInput.value.trim();
+      cmdInput.value = '';
+      if (val) runCommand(val);
+    }});
+
+    document.querySelectorAll('button[data-quick]').forEach((btn) => {{
+      btn.addEventListener('click', () => runCommand(btn.dataset.quick));
     }});
 
     document.getElementById('refreshBtn').addEventListener('click', refreshHealth);
 
     document.getElementById('shutdownBtn').addEventListener('click', async () => {{
-      if (!confirm('Остановить фоновый сервис JARVIS?')) return;
+      if (!confirm('Остановить JARVIS?')) return;
       try {{
         await api('/shutdown', {{ method: 'POST', body: '{{}}' }});
-        document.getElementById('statusText').textContent = '● Остановлен';
-        setMsg(actionMsgEl, 'JARVIS завершает работу.', false);
-      }} catch (err) {{
-        setMsg(actionMsgEl, err.message, true);
+        window.close();
+      }} catch {{
+        setState('', 'Остановлен');
       }}
     }});
 
+    document.addEventListener('keydown', (e) => {{
+      if (e.code === 'Space' && document.activeElement !== cmdInput) {{
+        e.preventDefault();
+        toggleMic();
+      }}
+    }});
+
+    addMsg('assistant', 'Джарвис запущен локально на Windows. Нажмите «Говорить» или кнопку Пробел и дайте команду на русском языке.');
     refreshHealth();
+    window.setInterval(refreshHealth, 15000);
   </script>
 </body>
 </html>
@@ -739,6 +1454,18 @@ def make_handler(cfg: dict[str, Any]):
 
             clean_path = urllib.parse.urlparse(self.path).path
 
+            if clean_path == "/command":
+                try:
+                    result = handle_voice_command(
+                        str(data.get("text") or ""),
+                        cfg,
+                        data.get("history") if isinstance(data.get("history"), list) else [],
+                    )
+                    self._send_json(200, result)
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "reply": str(exc)})
+                return
+
             if clean_path == "/config":
                 try:
                     new_url = validate_web_url(str(data.get("webUrl") or ""))
@@ -780,9 +1507,8 @@ def start_bridge_server(cfg: dict[str, Any]) -> ThreadingHTTPServer:
 
 if __name__ == "__main__":
     config = load_or_create_config()
-    print(f"JARVIS Bridge v{VERSION} запущен на http://{HOST}:{PORT}")
+    print(f"JARVIS Standalone v{VERSION} запущен на http://{HOST}:{PORT}")
     print(f"Конфигурация: {CONFIG_PATH}")
-    print(f"Токен сопряжения: {config['token']}")
     srv = start_bridge_server(config)
     try:
         threading.Event().wait()

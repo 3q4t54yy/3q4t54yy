@@ -36,9 +36,9 @@ jobs:
             $ver = $Matches[1]
           } elseif (Test-Path "package.json") {
             $pkg = Get-Content -Raw "package.json" | ConvertFrom-Json
-            $ver = if ($pkg.version -and $pkg.version -ne "0.0.0") { $pkg.version } else { "1.0.1" }
+            $ver = if ($pkg.version -and $pkg.version -ne "0.0.0") { $pkg.version } else { "1.1.0" }
           } else {
-            $ver = "1.0.1"
+            $ver = "1.1.0"
           }
           if ($ver -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$') {
             throw "Invalid release version format: $ver (expected e.g. 1.0.0)"

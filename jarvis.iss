@@ -1,6 +1,6 @@
 ; Inno Setup 6 Script — JARVIS Personal AI Desktop Assistant (x64)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.1.0"
 #endif
 
 [Setup]
@@ -12,6 +12,7 @@ AppPublisher=JARVIS Desktop Project
 DefaultDirName={autopf}\JARVIS Assistant
 DefaultGroupName=JARVIS Assistant
 AllowNoIcons=yes
+CloseApplications=force
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output

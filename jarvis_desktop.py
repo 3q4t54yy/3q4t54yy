@@ -145,13 +145,8 @@ def main() -> None:
             )
             set_windows_startup(next_val)
 
-        def open_web_assistant(icon, _item):
-            web_url = str(cfg.get("webUrl") or agent_server.DEFAULT_WEB_URL)
-            open_jarvis_window(web_url)
-
         menu = pystray.Menu(
-            pystray.MenuItem("Панель JARVIS", lambda icon, item: open_jarvis_window(LOCAL_PANEL_URL), default=True),
-            pystray.MenuItem("Голосовой веб-JARVIS", open_web_assistant),
+            pystray.MenuItem("Открыть JARVIS", lambda icon, item: open_jarvis_window(LOCAL_PANEL_URL), default=True),
             pystray.MenuItem(
                 "Автозапуск с Windows",
                 toggle_startup,
@@ -159,7 +154,7 @@ def main() -> None:
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "Открыть config.json (токен)",
+                "Открыть config.json",
                 lambda icon, item: os.startfile(str(agent_server.CONFIG_PATH)),  # type: ignore[attr-defined]
             ),
             pystray.MenuItem("Выход из JARVIS", shutdown_all),
