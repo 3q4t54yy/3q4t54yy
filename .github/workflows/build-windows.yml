@@ -88,6 +88,33 @@ jobs:
           }
           Write-Host "All required Windows source files found in repository root."
 
+      - name: Ensure jarvis.ico is a valid Windows ICO file
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          from PIL import Image
+
+          ico = Path("jarvis.ico")
+          raw = ico.read_bytes()
+          if raw[:4] != b"\x00\x00\x01\x00":
+              print("Converting non-ICO jarvis.ico to valid multi-size Windows ICO...")
+              img = Image.open(ico).convert("RGBA")
+              w, h = img.size
+              if w != h:
+                  side = min(w, h)
+                  left = (w - side) // 2
+                  top = (h - side) // 2
+                  img = img.crop((left, top, left + side, top + side))
+              img.save(
+                  ico,
+                  format="ICO",
+                  sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)],
+              )
+          assert ico.read_bytes()[:4] == b"\x00\x00\x01\x00", "Invalid ICO header after conversion"
+          print(f"Verified jarvis.ico ({ico.stat().st_size} bytes, header=00000100)")
+          '@ | python -
+
       - name: Build JARVIS.exe (PyInstaller x64)
         shell: pwsh
         run: |
