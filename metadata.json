@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS — Персональный ИИ-ассистент",
+  "description": "Голосовой персональный ИИ-ассистент JARVIS на русском языке с мужским голосом, управлением компьютером Windows через локальный мост, фоновым режимом и порталом загрузки.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

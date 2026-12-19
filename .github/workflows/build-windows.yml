@@ -1,0 +1,176 @@
+name: Build & Release JARVIS Windows Installer (x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1). Leave empty to read from tag or default 1.0.0."
+        required: false
+        type: string
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+        run: |
+          $inputVer = "$env:INPUT_VERSION".Trim().TrimStart('v')
+          if ($inputVer) {
+            $ver = $inputVer
+          } elseif ("$env:GITHUB_REF_NAME_FULL" -match "^refs/tags/v(.+)$") {
+            $ver = $Matches[1]
+          } elseif (Test-Path "package.json") {
+            $pkg = Get-Content -Raw "package.json" | ConvertFrom-Json
+            $ver = if ($pkg.version -and $pkg.version -ne "0.0.0") { $pkg.version } else { "1.0.0" }
+          } else {
+            $ver = "1.0.0"
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$') {
+            throw "Invalid release version format: $ver (expected e.g. 1.0.0)"
+          }
+          $tag = "v$ver"
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved release: $tag ($date)"
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Install Python build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path "requirements.txt") {
+            pip install -r requirements.txt
+          } else {
+            pip install pystray==0.19.5 Pillow==11.0.0 keyboard==0.13.5 pyautogui==0.9.54 psutil==6.1.0 pyinstaller==6.11.1
+          }
+
+      - name: Verify Windows source files in repository root
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "jarvis.ico") -and (Test-Path "public/favicon.ico")) {
+            Copy-Item "public/favicon.ico" "jarvis.ico"
+          }
+          $required = @(
+            "jarvis_desktop.py",
+            "agent_server.py",
+            "jarvis.iss",
+            "requirements.txt",
+            "README-RU.md",
+            "jarvis.ico"
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing.Count -gt 0) {
+            Write-Host "Current repository root contents:"
+            Get-ChildItem -Force | Select-Object -ExpandProperty Name | Write-Host
+            throw "Missing required files in repository root: $($missing -join ', '). Move them out of nested subfolders into the root of 3q4t54yy/jarvis-desktop."
+          }
+          Write-Host "All required Windows source files found in repository root."
+
+      - name: Build JARVIS.exe (PyInstaller x64)
+        shell: pwsh
+        run: |
+          $pyInstallerArgs = @(
+            "--noconfirm",
+            "--onefile",
+            "--windowed",
+            "--name", "JARVIS",
+            "--paths", ".",
+            "--hidden-import", "pystray._win32",
+            "--hidden-import", "agent_server",
+            "--icon=jarvis.ico",
+            "jarvis_desktop.py"
+          )
+          pyinstaller @pyInstallerArgs
+          if (-not (Test-Path "dist/JARVIS.exe")) {
+            throw "PyInstaller failed: dist/JARVIS.exe was not created."
+          }
+          $exeSizeMb = [math]::Round((Get-Item "dist/JARVIS.exe").Length / 1MB, 2)
+          Write-Host "Built dist/JARVIS.exe ($exeSizeMb MB)"
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build JARVIS-Setup-x64.exe (Inno Setup 6)
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if (-not $cmd) { throw "ISCC.exe not found." }
+            $iscc = $cmd.Source
+          }
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" "jarvis.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup exited with code $LASTEXITCODE."
+          }
+          if (-not (Test-Path "Output/JARVIS-Setup-x64.exe")) {
+            throw "Inno Setup failed: Output/JARVIS-Setup-x64.exe was not created."
+          }
+
+      - name: Compute SHA-256 checksum and verify installer
+        id: hash
+        shell: pwsh
+        run: |
+          $exe = Get-Item "Output/JARVIS-Setup-x64.exe"
+          if ($exe.Length -lt 100000) {
+            throw "Installer file is unexpectedly small ($($exe.Length) bytes)."
+          }
+          $sha = (Get-FileHash -Algorithm SHA256 -Path $exe.FullName).Hash.ToLower()
+          "$sha  JARVIS-Setup-x64.exe" | Set-Content -Path "Output/JARVIS-Setup-x64.exe.sha256" -Encoding ASCII
+          $sizeMb = [math]::Round($exe.Length / 1MB, 2)
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "size_mb=$sizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Built JARVIS-Setup-x64.exe ($sizeMb MB) SHA-256: $sha"
+
+      - name: Create or update GitHub Release with standalone .exe asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "JARVIS Assistant ${{ steps.meta.outputs.tag }}"
+          make_latest: "true"
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            ## JARVIS Assistant ${{ steps.meta.outputs.tag }} (Windows x64)
+
+            Готовый установщик Windows x64 (`JARVIS-Setup-x64.exe`) — без архивов ZIP и ручной установки зависимостей.
+
+            - **Версия:** `${{ steps.meta.outputs.version }}`
+            - **Дата сборки:** `${{ steps.meta.outputs.date }}`
+            - **Файл:** `JARVIS-Setup-x64.exe` (${{ steps.hash.outputs.size_mb }} MB)
+            - **SHA-256:** `${{ steps.hash.outputs.sha256 }}`
+
+            ### Установка
+            1. Скачайте файл **`JARVIS-Setup-x64.exe`** ниже.
+            2. Запустите установщик двойным щелчком.
+            3. Следуйте мастеру установки (ярлык на рабочем столе, меню «Пуск», опциональный автозапуск и удаление).
+            4. Запустите **JARVIS** и общайтесь голосом на русском языке.
+          files: |
+            Output/JARVIS-Setup-x64.exe
+            Output/JARVIS-Setup-x64.exe.sha256
