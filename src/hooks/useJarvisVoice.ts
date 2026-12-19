@@ -70,6 +70,7 @@ interface UseJarvisVoiceOptions {
   volume: number;
   speakerMuted: boolean;
   micPrivacyLocked: boolean;
+  continuous24x7: boolean;
   onTranscriptReady: (text: string) => void;
   onVoiceError: (message: string) => void;
 }
@@ -79,6 +80,7 @@ export function useJarvisVoice({
   volume,
   speakerMuted,
   micPrivacyLocked,
+  continuous24x7,
   onTranscriptReady,
   onVoiceError,
 }: UseJarvisVoiceOptions) {
@@ -98,6 +100,10 @@ export function useJarvisVoice({
   volumeRef.current = volume;
   const mutedRef = useRef(speakerMuted);
   mutedRef.current = speakerMuted;
+  const continuous24x7Ref = useRef(continuous24x7);
+  continuous24x7Ref.current = continuous24x7;
+  const micLockedRef = useRef(micPrivacyLocked);
+  micLockedRef.current = micPrivacyLocked;
   const onTranscriptRef = useRef(onTranscriptReady);
   onTranscriptRef.current = onTranscriptReady;
   const onErrorRef = useRef(onVoiceError);
@@ -116,10 +122,15 @@ export function useJarvisVoice({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const transientErrorRef = useRef<string | null>(null);
+  const isSpeakingRef = useRef<boolean>(false);
+  const isSynthesizingRef = useRef<boolean>(false);
   const finalBufferRef = useRef<string>('');
   const cancelledRef = useRef<boolean>(false);
   const submittedTranscriptRef = useRef<boolean>(false);
   const speakingPulseTimerRef = useRef<number | null>(null);
+  const startListeningRef = useRef<() => Promise<void>>(async () => {});
 
   // Update active volume immediately without interrupting playback
   useEffect(() => {
@@ -268,14 +279,24 @@ export function useJarvisVoice({
       }
     }
 
+    isSpeakingRef.current = false;
+    isSynthesizingRef.current = false;
     setIsSpeaking(false);
     setIsSynthesizing(false);
     setActiveTtsEngine(null);
     stopMeter();
   }, [stopMeter]);
 
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
+
   const stopListening = useCallback(() => {
     cancelledRef.current = true;
+    clearRestartTimer();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -291,7 +312,7 @@ export function useJarvisVoice({
     stopMeter();
     setIsListening(false);
     setInterimText('');
-  }, [releaseMicStream, stopMeter]);
+  }, [clearRestartTimer, releaseMicStream, stopMeter]);
 
   const finishRecordingAndTranscribe = useCallback(async (blob: Blob) => {
     try {
@@ -332,32 +353,49 @@ export function useJarvisVoice({
 
   const startListening = useCallback(async () => {
     unlockAudio();
-    if (micPrivacyLocked) {
+    clearRestartTimer();
+    if (micLockedRef.current) {
       onErrorRef.current('Микрофон заблокирован переключателем приватности в настройках.');
       return;
     }
 
+    // Avoid starting duplicate listeners if already actively listening
+    if (recognitionRef.current) return;
+
     interruptSpeech();
     cancelledRef.current = false;
     submittedTranscriptRef.current = false;
+    transientErrorRef.current = null;
     finalBufferRef.current = '';
     setInterimText('');
 
     const Ctor = getSpeechRecognitionCtor();
 
-    // Open mic stream for FFT visualization (non-blocking fallback if getUserMedia fails with Web Speech)
-    let stream: MediaStream | null = null;
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaStreamRef.current = stream;
-        startStreamMeter(stream);
+    // Reuse active mic stream across 24/7 restarts so Chrome never flickers the mic icon
+    let stream: MediaStream | null = mediaStreamRef.current;
+    const hasLiveTrack = Boolean(stream && stream.getAudioTracks().some((t) => t.readyState === 'live'));
+    if (!hasLiveTrack) {
+      try {
+        if (navigator.mediaDevices?.getUserMedia) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          mediaStreamRef.current = stream;
+        }
+      } catch {
+        stream = null;
+        if (!Ctor) {
+          onErrorRef.current('Не удалось получить доступ к микрофону. Разрешите доступ в браузере.');
+          return;
+        }
       }
-    } catch {
-      if (!Ctor) {
-        onErrorRef.current('Не удалось получить доступ к микрофону. Разрешите доступ в браузере.');
-        return;
-      }
+    }
+    if (stream) {
+      startStreamMeter(stream);
     }
 
     if (Ctor) {
@@ -386,30 +424,73 @@ export function useJarvisVoice({
 
       rec.onerror = (event) => {
         if (event.error === 'no-speech' || event.error === 'aborted') return;
-        if (event.error === 'not-allowed') {
+        transientErrorRef.current = event.error;
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          cancelledRef.current = true;
           onErrorRef.current('Доступ к микрофону запрещён браузером.');
-        } else {
+        } else if (event.error === 'audio-capture') {
+          cancelledRef.current = true;
+          onErrorRef.current('Микрофон не найден. Проверьте подключение гарнитуры.');
+        } else if (event.error !== 'network') {
           onErrorRef.current(`Ошибка микрофона: ${event.error}`);
         }
       };
 
       rec.onend = () => {
         const finalText = finalBufferRef.current.trim();
+        const errCode = transientErrorRef.current;
+        transientErrorRef.current = null;
         recognitionRef.current = null;
-        releaseMicStream();
         stopMeter();
-        setIsListening(false);
         setInterimText('');
+
         if (!cancelledRef.current && !submittedTranscriptRef.current && finalText) {
           submittedTranscriptRef.current = true;
+          setIsListening(false);
           onTranscriptRef.current(finalText);
+          return;
         }
+
+        // 24/7 hands-free loop: NEVER die on silence (no-speech) or transient network blip!
+        if (
+          !cancelledRef.current &&
+          continuous24x7Ref.current &&
+          !micLockedRef.current &&
+          !isSpeakingRef.current &&
+          !isSynthesizingRef.current
+        ) {
+          const delayMs = errCode === 'network' ? 1400 : 220;
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            if (
+              !cancelledRef.current &&
+              continuous24x7Ref.current &&
+              !micLockedRef.current &&
+              !isSpeakingRef.current &&
+              !isSynthesizingRef.current
+            ) {
+              void startListeningRef.current();
+            }
+          }, delayMs);
+          return;
+        }
+
+        releaseMicStream();
+        setIsListening(false);
       };
 
       try {
         rec.start();
         return;
       } catch {
+        recognitionRef.current = null;
+        if (continuous24x7Ref.current && !cancelledRef.current && !micLockedRef.current) {
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            void startListeningRef.current();
+          }, 500);
+          return;
+        }
         releaseMicStream();
         stopMeter();
         setIsListening(false);
@@ -446,7 +527,9 @@ export function useJarvisVoice({
       stopMeter();
       onErrorRef.current('Ваш браузер не поддерживает запись аудио.');
     }
-  }, [finishRecordingAndTranscribe, interruptSpeech, micPrivacyLocked, releaseMicStream, startStreamMeter, stopMeter, unlockAudio]);
+  }, [clearRestartTimer, finishRecordingAndTranscribe, interruptSpeech, releaseMicStream, startStreamMeter, stopMeter, unlockAudio]);
+
+  startListeningRef.current = startListening;
 
   const stopRecordingForSubmit = useCallback(() => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -480,6 +563,8 @@ export function useJarvisVoice({
 
         utterance.onstart = () => {
           if (epoch !== playbackEpochRef.current) return;
+          isSynthesizingRef.current = false;
+          isSpeakingRef.current = true;
           setIsSynthesizing(false);
           setIsSpeaking(true);
           setActiveTtsEngine('browser-ru');
@@ -487,6 +572,7 @@ export function useJarvisVoice({
         };
         utterance.onend = () => {
           if (epoch !== playbackEpochRef.current) return;
+          isSpeakingRef.current = false;
           setIsSpeaking(false);
           setActiveTtsEngine(null);
           stopMeter();
@@ -494,9 +580,12 @@ export function useJarvisVoice({
         };
         utterance.onerror = () => {
           if (epoch !== playbackEpochRef.current) return;
+          isSpeakingRef.current = false;
+          isSynthesizingRef.current = false;
           setIsSpeaking(false);
           setActiveTtsEngine(null);
           stopMeter();
+          onDone?.();
         };
 
         window.speechSynthesis.speak(utterance);
@@ -536,6 +625,7 @@ export function useJarvisVoice({
 
       audio.onended = () => {
         if (epoch !== playbackEpochRef.current) return;
+        isSpeakingRef.current = false;
         setIsSpeaking(false);
         setActiveTtsEngine(null);
         stopMeter();
@@ -549,11 +639,14 @@ export function useJarvisVoice({
 
       audio.onerror = () => {
         if (epoch !== playbackEpochRef.current) return;
+        isSpeakingRef.current = false;
         setIsSpeaking(false);
         stopMeter();
         void speakWithBrowserFallback(cleanText, epoch, onDone);
       };
 
+      isSynthesizingRef.current = false;
+      isSpeakingRef.current = true;
       setIsSynthesizing(false);
       setIsSpeaking(true);
       setActiveTtsEngine('gemini-wav');
@@ -582,7 +675,20 @@ export function useJarvisVoice({
       const epoch = playbackEpochRef.current;
       const controller = new AbortController();
       synthAbortRef.current = controller;
+      isSynthesizingRef.current = true;
       setIsSynthesizing(true);
+      clearRestartTimer();
+      // Pause recognition while JARVIS speaks so it never echoes its own voice
+      if (recognitionRef.current) {
+        cancelledRef.current = true;
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+        setIsListening(false);
+      }
 
       // Ensure AudioContext is unlocked for streaming PCM
       const ctx = ensureAudioContext();
@@ -648,6 +754,8 @@ export function useJarvisVoice({
 
               if (!playedAny) {
                 playedAny = true;
+                isSynthesizingRef.current = false;
+                isSpeakingRef.current = true;
                 setIsSynthesizing(false);
                 setIsSpeaking(true);
                 setActiveTtsEngine('gemini-stream');
@@ -659,6 +767,7 @@ export function useJarvisVoice({
               window.setTimeout(() => {
                 if (epoch !== playbackEpochRef.current) return;
                 activeSourcesRef.current = [];
+                isSpeakingRef.current = false;
                 setIsSpeaking(false);
                 setActiveTtsEngine(null);
                 stopMeter();
@@ -687,14 +796,17 @@ export function useJarvisVoice({
       // Fallback #2: Browser native Russian male voice (guarantees JARVIS speaks!)
       const fbOk = speakWithBrowserFallback(cleanText, epoch, onDone);
       if (!fbOk) {
+        isSynthesizingRef.current = false;
+        isSpeakingRef.current = false;
         setIsSynthesizing(false);
         setIsSpeaking(false);
         setActiveTtsEngine(null);
         stopMeter();
         onErrorRef.current('Не удалось воспроизвести голос. Проверьте звук и разрешения браузера.');
+        onDone?.();
       }
     },
-    [ensureAudioContext, interruptSpeech, speakWithBrowserFallback, speakWithUnaryWav, stopMeter, voice]
+    [clearRestartTimer, ensureAudioContext, interruptSpeech, speakWithBrowserFallback, speakWithUnaryWav, stopMeter, voice]
   );
 
   const testVoice = useCallback(() => {
@@ -705,6 +817,8 @@ export function useJarvisVoice({
   // Only tear down AudioContext on real component unmount (fixes premature AudioContext close bug!)
   useEffect(() => {
     return () => {
+      cancelledRef.current = true;
+      if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
       playbackEpochRef.current += 1;
       if (synthAbortRef.current) synthAbortRef.current.abort();
       for (const src of activeSourcesRef.current) {

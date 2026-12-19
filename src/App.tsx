@@ -22,6 +22,7 @@ const STORAGE_MESSAGES_KEY = 'jarvis_messages_v1';
 const STORAGE_DOCS_KEY = 'jarvis_documents_v1';
 const STORAGE_SETTINGS_KEY = 'jarvis_settings_v1';
 const STORAGE_PREV_ID_KEY = 'jarvis_interaction_id_v1';
+const STORAGE_CONTINUOUS_MIGRATED_KEY = 'jarvis_continuous_migrated_v2';
 
 const DEFAULT_SETTINGS: JarvisSettings = {
   voice: 'Charon',
@@ -37,7 +38,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
 };
 
 const STOP_VOICE_PATTERN =
-  /^(?:эй\s+)?(?:(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+)?(?:стоп|stop|остановись|замолчи|хватит|пауза|перестань\s+слушать|выключи\s+микрофон|отключи\s+микрофон)(?:[,.:!\s]+(?:джарвис|jarvis|джарвиз|джервис))?[.!?]*$/i;
+  /^(?:эй\s+)?(?:(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+)?(?:стоп|stop|остановись|останови|астанавись|астанави|замолчи|тихо|молчи|хватит|пауза|тохта|тўхта|to'?xta|хватит[\s,]+замолчи|перестань\s+слушать|выключи\s+микрофон|отключи\s+микрофон)(?:[,.:!\s]+(?:джарвис|jarvis|джарвиз|джервис))?[.!?]*$/i;
 
 function isStopVoiceCommand(text: string): boolean {
   const cleaned = text.trim();
@@ -57,8 +58,9 @@ function readStorage<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('assistant');
-  const [sideTab, setSideTab] = useState<SidePanelTab>('chat');
+  const [sideTab, setSideTab] = useState<SidePanelTab>('settings');
   const [exited, setExited] = useState(false);
+  const [voiceSessionActive, setVoiceSessionActive] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
     readStorage<ChatMessage[]>(STORAGE_MESSAGES_KEY, [])
@@ -66,10 +68,23 @@ export default function App() {
   const [documents, setDocuments] = useState<SavedDocument[]>(() =>
     readStorage<SavedDocument[]>(STORAGE_DOCS_KEY, [])
   );
-  const [settings, setSettings] = useState<JarvisSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...readStorage<Partial<JarvisSettings>>(STORAGE_SETTINGS_KEY, {}),
-  }));
+  const [settings, setSettings] = useState<JarvisSettings>(() => {
+    const saved = readStorage<Partial<JarvisSettings>>(STORAGE_SETTINGS_KEY, {});
+    let shouldMigrateContinuous = false;
+    try {
+      if (!window.localStorage.getItem(STORAGE_CONTINUOUS_MIGRATED_KEY)) {
+        window.localStorage.setItem(STORAGE_CONTINUOUS_MIGRATED_KEY, '1');
+        shouldMigrateContinuous = true;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      ...(shouldMigrateContinuous ? { continuousMode: true } : {}),
+    };
+  });
   const [previousInteractionId, setPreviousInteractionId] = useState<string | undefined>(() => {
     try {
       return window.localStorage.getItem(STORAGE_PREV_ID_KEY) || undefined;
@@ -87,7 +102,8 @@ export default function App() {
   });
 
   const inFlightRef = useRef(false);
-  const voicePausedRef = useRef(false);
+  const voicePausedRef = useRef(true);
+  const voiceSessionRef = useRef(false);
   const continuousRef = useRef(settings.continuousMode);
   continuousRef.current = settings.continuousMode;
   const autoSpeakRef = useRef(settings.autoSpeak);
@@ -194,6 +210,7 @@ export default function App() {
     volume: settings.volume,
     speakerMuted: settings.speakerMuted,
     micPrivacyLocked: settings.micPrivacyLocked,
+    continuous24x7: settings.continuousMode && voiceSessionActive,
     onTranscriptReady: (text) => sendMessageRef.current(text),
     onVoiceError: handleVoiceError,
   });
@@ -212,6 +229,8 @@ export default function App() {
       // Instant voice stop command ("Джарвис, стоп"): stops speech & pauses mic; stays open 24/7 until manual start
       if (isStopVoiceCommand(text)) {
         voicePausedRef.current = true;
+        voiceSessionRef.current = false;
+        setVoiceSessionActive(false);
         voice.stopListening();
         voice.interruptSpeech();
         setIsThinking(false);
@@ -227,14 +246,16 @@ export default function App() {
           {
             id: crypto.randomUUID(),
             role: 'assistant',
-            text: 'Принял, остановился. JARVIS остаётся на связи в фоне — нажмите кнопку микрофона или Alt+J, чтобы включить голос снова.',
+            text: 'Остановился. Нажмите на сферу, чтобы снова включить голос.',
             timestamp: new Date().toISOString(),
           },
         ]);
         return;
       }
 
-      voicePausedRef.current = false;
+      if (voiceSessionRef.current) {
+        voicePausedRef.current = false;
+      }
       inFlightRef.current = true;
 
       const userMsg: ChatMessage = {
@@ -394,12 +415,20 @@ export default function App() {
           await voice.speak(finalReply, () => {
             if (
               continuousRef.current &&
+              voiceSessionRef.current &&
               !voicePausedRef.current &&
               !settingsRef.current.micPrivacyLocked
             ) {
               void voice.startListening();
             }
           });
+        } else if (
+          continuousRef.current &&
+          voiceSessionRef.current &&
+          !voicePausedRef.current &&
+          !settingsRef.current.micPrivacyLocked
+        ) {
+          void voice.startListening();
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Ошибка соединения с сервером.';
@@ -408,6 +437,25 @@ export default function App() {
         inFlightRef.current = false;
         setErrorNotice(message);
         updateAssistant((m) => ({ ...m, text: message, error: true }));
+        // Never kill the 24/7 listening loop because of a transient request error
+        if (
+          continuousRef.current &&
+          voiceSessionRef.current &&
+          !voicePausedRef.current &&
+          !settingsRef.current.micPrivacyLocked
+        ) {
+          window.setTimeout(() => {
+            if (
+              continuousRef.current &&
+              voiceSessionRef.current &&
+              !voicePausedRef.current &&
+              !settingsRef.current.micPrivacyLocked &&
+              !inFlightRef.current
+            ) {
+              void voice.startListening();
+            }
+          }, 1200);
+        }
       }
     },
     [voice]
@@ -424,18 +472,25 @@ export default function App() {
     }
     if (voice.isSpeaking || voice.isSynthesizing) {
       voice.interruptSpeech();
+      if (settings.continuousMode && voiceSessionRef.current && !voicePausedRef.current) {
+        void voice.startListening();
+      }
       return;
     }
-    if (voice.isListening) {
+    if (voice.isListening || voiceSessionRef.current) {
       voicePausedRef.current = true;
-      voice.stopRecordingForSubmit();
+      voiceSessionRef.current = false;
+      setVoiceSessionActive(false);
+      voice.stopListening();
       return;
     }
     if (!inFlightRef.current) {
       voicePausedRef.current = false;
+      voiceSessionRef.current = true;
+      setVoiceSessionActive(true);
       void voice.startListening();
     }
-  }, [settings.micPrivacyLocked, voice]);
+  }, [settings.continuousMode, settings.micPrivacyLocked, voice]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -525,6 +580,9 @@ export default function App() {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         if (patch.micPrivacyLocked === true) {
+          voicePausedRef.current = true;
+          voiceSessionRef.current = false;
+          setVoiceSessionActive(false);
           voice.stopListening();
           voice.interruptSpeech();
         }
@@ -545,6 +603,9 @@ export default function App() {
   }, [voice]);
 
   const handleExitAssistant = useCallback(async () => {
+    voicePausedRef.current = true;
+    voiceSessionRef.current = false;
+    setVoiceSessionActive(false);
     voice.stopListening();
     voice.interruptSpeech();
     if (bridgeHealthRef.current.connected) {
@@ -568,7 +629,7 @@ export default function App() {
       case 'muted':
         return 'Микрофон заблокирован';
       case 'listening':
-        return 'Слушаю вас…';
+        return settings.continuousMode ? 'Слушаю вас 24/7' : 'Слушаю вас…';
       case 'thinking':
         return voice.isSynthesizing ? 'Включаю голос…' : thinkingStatus || 'Думаю над задачей…';
       case 'speaking':
@@ -576,9 +637,9 @@ export default function App() {
       case 'error':
         return 'Требуется внимание';
       default:
-        return 'JARVIS готов к работе';
+        return voiceSessionActive ? 'На связи (24/7)' : 'Нажмите, чтобы включить голос';
     }
-  }, [assistantMode, thinkingStatus, voice.isSynthesizing]);
+  }, [assistantMode, settings.continuousMode, thinkingStatus, voice.isSynthesizing, voiceSessionActive]);
 
   const navItems: Array<{ id: AppTab; label: string }> = [
     { id: 'assistant', label: 'Ассистент' },

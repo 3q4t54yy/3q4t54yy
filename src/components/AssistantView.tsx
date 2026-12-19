@@ -66,14 +66,6 @@ const VOICE_OPTIONS: Array<{ id: MaleVoiceId; title: string; detail: string }> =
   { id: 'Puck', title: 'Puck', detail: 'Лёгкий динамичный мужской тембр' },
 ];
 
-const QUICK_COMMANDS = [
-  'Посчитай 125 умножить на 48 и прибавь 340',
-  'Найди свежие новости о React и сохрани краткий отчёт в документ',
-  'Подготовь вежливый черновик письма коллеге о переносе встречи',
-  'Переведи на английский: Подготовь сводку по проекту к завтрашнему утру',
-  'Открой Google Chrome и найди материалы по Python',
-];
-
 function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
@@ -135,46 +127,99 @@ export function AssistantView({
     }
   };
 
+  const latestAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
+  const latestPending = [...messages]
+    .reverse()
+    .find((m) => m.pendingConfirmation && m.pendingConfirmation.status === 'pending');
+
   return (
     <section className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-5 py-6 lg:flex-row lg:items-stretch lg:gap-8 lg:px-8 lg:py-8">
-      {/* Left focal stage: Central AI Orb & Primary Voice Control */}
+      {/* Left focal stage: Pure Hands-Free Voice Orb */}
       <div className="flex flex-1 flex-col items-center justify-between rounded-2xl border border-slate-800/70 bg-[#0A0E14] px-6 py-8 lg:min-h-[680px]">
         <div className="flex w-full items-center justify-between text-xs text-slate-400">
           <span>
             Голос: <span className="text-slate-200">{settings.voice}</span>
             <span className="mx-2 text-slate-700">·</span>
-            <span>Клавиша: </span>
-            <span className="font-mono text-slate-200">{settings.shortcut}</span>
+            <span>Режим: </span>
+            <span className="text-slate-200">
+              {settings.continuousMode ? '24/7 без кликов' : 'По нажатию'}
+            </span>
           </span>
-          <span className={bridgeHealth.connected ? 'text-sky-300' : 'text-slate-500'}>
-            {bridgeHealth.connected ? 'Мост Windows подключён' : 'Веб-режим (мост не запущен)'}
+          <span className={bridgeHealth.connected ? 'font-medium text-sky-300' : 'text-slate-500'}>
+            {bridgeHealth.connected ? 'Мост Windows подключён' : 'Мост Windows не подключён'}
           </span>
         </div>
 
         <div className="my-6 flex flex-col items-center">
-          <JarvisOrb mode={mode} levelRef={levelRef} onClick={onOrbClick} size={300} />
+          <JarvisOrb mode={mode} levelRef={levelRef} onClick={onOrbClick} size={320} />
 
-          <div className="mt-4 max-w-md text-center">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-100">{statusLabel}</h1>
-            <p className="mt-1.5 min-h-[24px] text-sm text-slate-400">
+          <div className="mt-5 max-w-xl text-center">
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-100">{statusLabel}</h1>
+            <p className="mt-2 min-h-[28px] text-sm leading-relaxed text-slate-300">
               {interimText
-                ? interimText
+                ? `«${interimText}»`
                 : settings.micPrivacyLocked
                 ? 'Доступ к микрофону выключен. Включите его в разделе «Настройки».'
                 : mode === 'listening'
-                ? 'Говорите естественно по-русски. Нажмите на сферу, чтобы отправить сразу.'
-                : mode === 'speaking'
-                ? 'Можно перебить ассистента нажатием на кнопку ниже.'
-                : 'Нажмите кнопку или сочетание клавиш, чтобы поговорить с JARVIS.'}
+                ? 'Говорите свободно — я не выключусь, пока не скажете «Джарвис, стоп».'
+                : mode === 'speaking' && latestAssistantMsg?.text
+                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 180)
+                : latestAssistantMsg?.text && !latestAssistantMsg.error
+                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 180)
+                : 'Нажмите на сферу один раз — дальше общение идёт голосом 24/7 без мыши и клавиатуры.'}
             </p>
           </div>
+
+          {/* Inline confirmation for sensitive Windows commands without opening chat */}
+          {latestPending?.pendingConfirmation && (
+            <div className="mt-5 w-full max-w-md rounded-xl border border-amber-500/35 bg-amber-950/15 p-3.5 text-left">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-amber-100">
+                    {latestPending.pendingConfirmation.title}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
+                    {latestPending.pendingConfirmation.description}
+                  </p>
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onApproveConfirmation(
+                          latestPending.id,
+                          latestPending.pendingConfirmation!
+                        )
+                      }
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-sky-400 px-3 text-xs font-medium text-[#07090D] hover:bg-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>
+                        {latestPending.pendingConfirmation.actionType === 'send_message'
+                          ? 'Скопировать для отправки'
+                          : 'Подтвердить'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCancelConfirmation(latestPending.id)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Отмена</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={onOrbClick}
               disabled={settings.micPrivacyLocked || mode === 'thinking'}
-              className={`inline-flex h-11 items-center gap-2 rounded-lg px-5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`inline-flex h-11 items-center gap-2 rounded-lg px-6 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
                 mode === 'listening'
                   ? 'bg-sky-400 text-[#07090D] hover:bg-sky-300'
                   : 'bg-[#132234] text-sky-200 ring-1 ring-sky-400/35 hover:bg-[#19304A]'
@@ -191,10 +236,10 @@ export function AssistantView({
                 {settings.micPrivacyLocked
                   ? 'Микрофон закрыт'
                   : mode === 'listening'
-                  ? 'Остановить запись'
+                  ? 'Остановить'
                   : mode === 'thinking'
                   ? 'Обрабатываю…'
-                  : 'Говорить с JARVIS'}
+                  : 'Включить голос'}
               </span>
             </button>
 
@@ -205,7 +250,7 @@ export function AssistantView({
                 className="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-700/80 bg-[#0D1117] px-4 text-sm font-medium text-slate-200 transition-colors hover:border-slate-500 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Square className="h-3.5 w-3.5" />
-                <span>Прервать</span>
+                <span>Стоп</span>
               </button>
             )}
 
@@ -229,44 +274,29 @@ export function AssistantView({
           </div>
         </div>
 
-        {/* Practical Russian command starters */}
-        <div className="w-full max-w-2xl border-t border-slate-800/70 pt-5">
-          <div className="mb-3 flex items-center justify-between text-xs text-slate-500">
-            <span>Быстрые команды</span>
-            <span>
-              {recognitionEngine === 'web-speech'
-                ? 'Распознавание: браузер (ru-RU)'
-                : 'Распознавание: Gemini 3.5 Transcribe'}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {QUICK_COMMANDS.map((cmd) => (
-              <button
-                key={cmd}
-                type="button"
-                onClick={() => {
-                  onSideTabChange('chat');
-                  onSendMessage(cmd);
-                }}
-                className="rounded-lg border border-slate-800/80 bg-[#0D1117] px-3 py-1.5 text-left text-xs text-slate-300 transition-colors hover:border-sky-400/40 hover:text-slate-100 cursor-pointer"
-              >
-                {cmd}
-              </button>
-            ))}
-          </div>
+        {/* Minimal voice hint footer (no chat clutter) */}
+        <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-4 text-xs text-slate-500">
+          <span>
+            Остановка голосом: <span className="text-slate-300">«Джарвис, стоп»</span> · «хватит» · «замолчи»
+          </span>
+          <span>
+            {recognitionEngine === 'web-speech'
+              ? 'Микрофон: браузер (ru-RU)'
+              : 'Микрофон: Gemini Transcribe'}
+          </span>
         </div>
       </div>
 
-      {/* Right workspace panel: Conversation / Settings / Windows Bridge */}
-      <aside className="flex w-full flex-col rounded-2xl border border-slate-800/70 bg-[#0D1117] lg:w-[460px] lg:shrink-0">
+      {/* Right panel: Voices & 24/7 Controls / Windows Bridge / optional Log */}
+      <aside className="flex w-full flex-col rounded-2xl border border-slate-800/70 bg-[#0D1117] lg:w-[420px] lg:shrink-0">
         {/* Segmented control tabs */}
         <div className="flex items-center justify-between border-b border-slate-800/70 px-4 py-3">
           <div className="flex items-center gap-1 rounded-lg bg-[#07090D] p-1">
             {(
               [
-                { id: 'chat', label: 'Диалог' },
                 { id: 'settings', label: 'Настройки' },
                 { id: 'bridge', label: 'Мост Windows' },
+                { id: 'chat', label: 'Журнал' },
               ] as Array<{ id: SidePanelTab; label: string }>
             ).map((tab) => (
               <button
