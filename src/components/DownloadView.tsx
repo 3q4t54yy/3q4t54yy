@@ -186,7 +186,7 @@ export function DownloadView() {
                         'До завершения успешной Windows-сборки в GitHub Actions установщик не помечается как готовый.'}
                     </p>
                     <p className="text-amber-100/75">
-                      Workflow <span className="font-mono">.github/workflows/build-windows.yml</span> настроен для репозитория <span className="font-mono">3q4t54yy/jarvis-desktop</span>: после успешной сборки Windows и публикации <span className="font-mono">JARVIS-Setup-x64.exe</span> эта кнопка автоматически переключится на прямую загрузку <span className="font-mono">.exe</span>.
+                      Workflow <span className="font-mono">.github/workflows/build-windows.yml</span> настроен для репозитория <span className="font-mono">3q4t54yy/3q4t54yy</span>: после успешной сборки Windows и публикации <span className="font-mono">JARVIS-Setup-x64.exe</span> эта кнопка автоматически переключится на прямую загрузку <span className="font-mono">.exe</span>.
                     </p>
                   </div>
                 </div>

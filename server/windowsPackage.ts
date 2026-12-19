@@ -4,8 +4,8 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import type { PackageInfo, PackageManifestItem } from '../src/types/jarvis.ts';
 
-export const PACKAGE_VERSION = '1.0.0';
-export const PACKAGE_RELEASE_DATE = '2026-12-18';
+export const PACKAGE_VERSION = '1.0.1';
+export const PACKAGE_RELEASE_DATE = '2026-12-19';
 export const PACKAGE_FILENAME = `JARVIS-Windows-Desktop-v${PACKAGE_VERSION}.zip`;
 
 const AGENT_SERVER_PY = `"""
@@ -1007,7 +1007,10 @@ export async function buildWindowsPackage(): Promise<{ buffer: Buffer; info: Pac
   const files: PackageManifestItem[] = [];
 
   for (const file of VIRTUAL_FILES) {
-    const fileBuf = Buffer.from(file.content, 'utf-8');
+    const diskPath = path.resolve(process.cwd(), file.path);
+    const fileBuf = fs.existsSync(diskPath)
+      ? fs.readFileSync(diskPath)
+      : Buffer.from(file.content, 'utf-8');
     folder.file(file.path, fileBuf);
     files.push({
       path: file.path,

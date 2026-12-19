@@ -1,7 +1,7 @@
 import type { LatestReleaseInfo } from '../src/types/jarvis.ts';
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const DEFAULT_RELEASE_REPO = '3q4t54yy/jarvis-desktop';
+const DEFAULT_RELEASE_REPO = '3q4t54yy/3q4t54yy';
 const CACHE_TTL_MS = 60_000;
 
 let cachedRelease: { repo: string; fetchedAt: number; data: LatestReleaseInfo } | null = null;

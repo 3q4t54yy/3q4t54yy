@@ -1,15 +1,17 @@
 """
 JARVIS Desktop Background Service & System Tray Launcher (Windows x64)
 Лёгкая архитектура:
+- Встроенная локальная панель управления JARVIS на http://127.0.0.1:47821/ (никогда не даёт ERR_CONNECTION_REFUSED).
 - Системный трей Windows (pystray) — ~100 МБ ОЗУ без тяжёлого Electron.
 - Глобальная горячая клавиша (по умолчанию Ctrl+Alt+J).
 - Нативный запуск окна приложения через Microsoft Edge / Google Chrome --app=...
-- Опциональный автозапуск Windows (HKCU\Software\Microsoft\Windows\CurrentVersion\Run).
+- Корректный автозапуск Windows как для собранного JARVIS.exe, так и для Python-скрипта.
 - Чистое завершение всех фоновых потоков командой Выход.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -34,7 +36,7 @@ except ImportError:
     keyboard = None
 
 APP_NAME = "JARVIS Assistant"
-APP_DIR = Path(__file__).resolve().parent
+LOCAL_PANEL_URL = f"http://{agent_server.HOST}:{agent_server.PORT}/"
 
 
 def create_tray_icon_image():
@@ -49,23 +51,24 @@ def create_tray_icon_image():
 
 def open_jarvis_window(url: str) -> None:
     app_arg = f"--app={url}"
-    for browser in ("msedge.exe", "chrome.exe"):
+    for browser in ("chrome.exe", "msedge.exe"):
         found = shutil.which(browser)
         if not found and sys.platform == "win32":
             for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
                 base = os.environ.get(env_key, "")
                 if not base:
                     continue
-                for rel in (
-                    "Microsoft/Edge/Application/msedge.exe",
-                    "Google/Chrome/Application/chrome.exe",
-                ):
-                    cand = Path(base) / rel
-                    if cand.exists():
-                        found = str(cand)
-                        break
+                rel = (
+                    "Google/Chrome/Application/chrome.exe"
+                    if browser == "chrome.exe"
+                    else "Microsoft/Edge/Application/msedge.exe"
+                )
+                cand = Path(base) / rel
+                if cand.exists():
+                    found = str(cand)
+                    break
         if found:
-            subprocess.Popen([found, app_arg, "--window-size=1280,820"], shell=False)
+            subprocess.Popen([found, app_arg, "--window-size=1200,820"], shell=False)
             return
     webbrowser.open(url, new=1)
 
@@ -76,8 +79,12 @@ def set_windows_startup(enabled: bool) -> None:
     import winreg
 
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    pythonw = shutil.which("pythonw.exe") or sys.executable
-    cmd = f'"{pythonw}" "{APP_DIR / "jarvis_desktop.py"}" --background'
+    if getattr(sys, "frozen", False):
+        cmd = f'"{sys.executable}" --background'
+    else:
+        pythonw = shutil.which("pythonw.exe") or sys.executable
+        cmd = f'"{pythonw}" "{Path(__file__).resolve()}" --background'
+
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
             winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
@@ -91,10 +98,16 @@ def set_windows_startup(enabled: bool) -> None:
 def main() -> None:
     cfg = agent_server.load_or_create_config()
     background_only = "--background" in sys.argv
-    web_url = str(cfg.get("webUrl") or "http://localhost:3000")
     hotkey = str(cfg.get("hotkey") or "ctrl+alt+j")
 
-    server = agent_server.start_bridge_server(cfg)
+    try:
+        server = agent_server.start_bridge_server(cfg)
+    except OSError:
+        # JARVIS уже запущен в фоне — просто открываем окно панели управления
+        if not background_only:
+            open_jarvis_window(LOCAL_PANEL_URL)
+        return
+
     stop_event = threading.Event()
 
     def shutdown_all(icon=None, _item=None) -> None:
@@ -115,32 +128,40 @@ def main() -> None:
 
     if keyboard:
         try:
-            keyboard.add_hotkey(hotkey, lambda: open_jarvis_window(web_url))
+            keyboard.add_hotkey(hotkey, lambda: open_jarvis_window(LOCAL_PANEL_URL))
         except Exception:
             pass
 
     if not background_only:
-        open_jarvis_window(web_url)
+        open_jarvis_window(LOCAL_PANEL_URL)
 
     if pystray and Image:
         def toggle_startup(icon, _item):
             next_val = not bool(cfg.get("startupEnabled", False))
             cfg["startupEnabled"] = next_val
             agent_server.CONFIG_PATH.write_text(
-                __import__("json").dumps(cfg, indent=2, ensure_ascii=False),
+                json.dumps(cfg, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
             set_windows_startup(next_val)
 
+        def open_web_assistant(icon, _item):
+            web_url = str(cfg.get("webUrl") or agent_server.DEFAULT_WEB_URL)
+            open_jarvis_window(web_url)
+
         menu = pystray.Menu(
-            pystray.MenuItem("Открыть JARVIS", lambda icon, item: open_jarvis_window(web_url), default=True),
+            pystray.MenuItem("Панель JARVIS", lambda icon, item: open_jarvis_window(LOCAL_PANEL_URL), default=True),
+            pystray.MenuItem("Голосовой веб-JARVIS", open_web_assistant),
             pystray.MenuItem(
                 "Автозапуск с Windows",
                 toggle_startup,
                 checked=lambda item: bool(cfg.get("startupEnabled", False)),
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Показать config.json (токен)", lambda icon, item: os.startfile(str(agent_server.CONFIG_PATH))),
+            pystray.MenuItem(
+                "Открыть config.json (токен)",
+                lambda icon, item: os.startfile(str(agent_server.CONFIG_PATH)),  # type: ignore[attr-defined]
+            ),
             pystray.MenuItem("Выход из JARVIS", shutdown_all),
         )
         tray = pystray.Icon("jarvis_assistant", create_tray_icon_image(), f"JARVIS ({hotkey})", menu)
