@@ -28,13 +28,22 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   volume: 0.9,
   speakerMuted: false,
   autoSpeak: true,
-  continuousMode: false,
+  continuousMode: true,
   backgroundMode: true,
   micPrivacyLocked: false,
   shortcut: 'Alt+J',
   bridgeUrl: 'http://127.0.0.1:47821',
   bridgeToken: '',
 };
+
+const STOP_VOICE_PATTERN =
+  /^(?:эй\s+)?(?:(?:джарвис|jarvis|джарвиз|джервис)[,.:!\s]+)?(?:стоп|stop|остановись|замолчи|хватит|пауза|перестань\s+слушать|выключи\s+микрофон|отключи\s+микрофон)(?:[,.:!\s]+(?:джарвис|jarvis|джарвиз|джервис))?[.!?]*$/i;
+
+function isStopVoiceCommand(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return false;
+  return STOP_VOICE_PATTERN.test(cleaned);
+}
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -78,6 +87,7 @@ export default function App() {
   });
 
   const inFlightRef = useRef(false);
+  const voicePausedRef = useRef(false);
   const continuousRef = useRef(settings.continuousMode);
   continuousRef.current = settings.continuousMode;
   const autoSpeakRef = useRef(settings.autoSpeak);
@@ -137,9 +147,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (settings.bridgeToken.trim()) {
+    // Auto-pair seamlessly when launched from JARVIS Desktop (#bridgeToken=...)
+    let tokenFromHash = '';
+    try {
+      const hash = window.location.hash || '';
+      if (hash.includes('bridgeToken=')) {
+        const params = new URLSearchParams(hash.replace(/^#/, ''));
+        tokenFromHash = (params.get('bridgeToken') || '').trim();
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore hash parse issues
+    }
+
+    if (tokenFromHash) {
+      setSettings((prev) => ({
+        ...prev,
+        bridgeUrl: 'http://127.0.0.1:47821',
+        bridgeToken: tokenFromHash,
+      }));
+      void probeWindowsBridge('http://127.0.0.1:47821', tokenFromHash).then((health) => {
+        setBridgeHealth(health);
+      });
+    } else if (settingsRef.current.bridgeToken.trim()) {
       void handleCheckBridge();
     }
+
+    // Keep checking bridge health quietly in 24/7 mode when a token is configured
+    const timer = window.setInterval(() => {
+      if (settingsRef.current.bridgeToken.trim() && !bridgeHealthRef.current.connected) {
+        void handleCheckBridge();
+      }
+    }, 20000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -168,6 +208,33 @@ export default function App() {
       voice.interruptSpeech();
       setErrorNotice(null);
       setExited(false);
+
+      // Instant voice stop command ("Джарвис, стоп"): stops speech & pauses mic; stays open 24/7 until manual start
+      if (isStopVoiceCommand(text)) {
+        voicePausedRef.current = true;
+        voice.stopListening();
+        voice.interruptSpeech();
+        setIsThinking(false);
+        setThinkingStatus(null);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: crypto.randomUUID(),
+            role: 'user',
+            text,
+            timestamp: new Date().toISOString(),
+          },
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            text: 'Принял, остановился. JARVIS остаётся на связи в фоне — нажмите кнопку микрофона или Alt+J, чтобы включить голос снова.',
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      voicePausedRef.current = false;
       inFlightRef.current = true;
 
       const userMsg: ChatMessage = {
@@ -325,7 +392,11 @@ export default function App() {
 
         if (autoSpeakRef.current && !speakerMutedRef.current && finalReply) {
           await voice.speak(finalReply, () => {
-            if (continuousRef.current && !settingsRef.current.micPrivacyLocked) {
+            if (
+              continuousRef.current &&
+              !voicePausedRef.current &&
+              !settingsRef.current.micPrivacyLocked
+            ) {
               void voice.startListening();
             }
           });
@@ -356,10 +427,12 @@ export default function App() {
       return;
     }
     if (voice.isListening) {
+      voicePausedRef.current = true;
       voice.stopRecordingForSubmit();
       return;
     }
     if (!inFlightRef.current) {
+      voicePausedRef.current = false;
       void voice.startListening();
     }
   }, [settings.micPrivacyLocked, voice]);
@@ -713,7 +786,7 @@ export default function App() {
 
       <footer className="border-t border-slate-800/60 bg-[#07090D]">
         <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center lg:px-8">
-          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.0.0</p>
+          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.2.0</p>
           <div className="flex items-center gap-5">
             <button
               type="button"

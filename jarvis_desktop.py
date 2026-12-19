@@ -1,12 +1,12 @@
 """
-JARVIS Desktop Background Service & System Tray Launcher (Windows x64)
-Лёгкая архитектура:
-- Встроенная локальная панель управления JARVIS на http://127.0.0.1:47821/ (никогда не даёт ERR_CONNECTION_REFUSED).
-- Системный трей Windows (pystray) — ~100 МБ ОЗУ без тяжёлого Electron.
-- Глобальная горячая клавиша (по умолчанию Ctrl+Alt+J).
-- Нативный запуск окна приложения через Microsoft Edge / Google Chrome --app=...
-- Корректный автозапуск Windows как для собранного JARVIS.exe, так и для Python-скрипта.
-- Чистое завершение всех фоновых потоков командой Выход.
+JARVIS Desktop App Launcher & 24/7 System Tray Service (Windows x64, v1.2.0)
+- Запускает полноценный онлайн-интерфейс JARVIS (Charon / Fenrir / Puck, потоковый ИИ,
+  24/7 непрерывный диалог, голосовая команда «Джарвис, стоп») в отдельном окне приложения
+  Chrome / Edge (--app=...) без вкладок и адресной строки.
+- Автоматически передаёт локальный Bearer-токен через URL hash (#bridgeToken=...),
+  который не отправляется на веб-сервер и мгновенно очищается — мост Windows
+  подключается сам без ручного копирования!
+- Работает 24/7 в системном трее Windows (pystray) с горячей клавишей Ctrl+Alt+J.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 import webbrowser
 from pathlib import Path
 
@@ -37,6 +38,19 @@ except ImportError:
 
 APP_NAME = "JARVIS Assistant"
 LOCAL_PANEL_URL = f"http://{agent_server.HOST}:{agent_server.PORT}/"
+
+
+def build_jarvis_app_url(cfg: dict) -> str:
+    base = str(cfg.get("webUrl") or agent_server.DEFAULT_WEB_URL).strip()
+    try:
+        base = agent_server.validate_web_url(base)
+    except Exception:
+        base = agent_server.DEFAULT_WEB_URL
+    base_no_hash = base.split("#", 1)[0]
+    token = urllib.parse.quote(str(cfg.get("token") or ""), safe="")
+    if not token:
+        return base_no_hash
+    return f"{base_no_hash}#bridgeToken={token}"
 
 
 def create_tray_icon_image():
@@ -68,7 +82,7 @@ def open_jarvis_window(url: str) -> None:
                     found = str(cand)
                     break
         if found:
-            subprocess.Popen([found, app_arg, "--window-size=1200,820"], shell=False)
+            subprocess.Popen([found, app_arg, "--window-size=1360,860"], shell=False)
             return
     webbrowser.open(url, new=1)
 
@@ -99,13 +113,14 @@ def main() -> None:
     cfg = agent_server.load_or_create_config()
     background_only = "--background" in sys.argv
     hotkey = str(cfg.get("hotkey") or "ctrl+alt+j")
+    app_url = build_jarvis_app_url(cfg)
 
     try:
         server = agent_server.start_bridge_server(cfg)
     except OSError:
-        # JARVIS уже запущен в фоне — просто открываем окно панели управления
+        # JARVIS уже запущен 24/7 в фоне — просто открываем окно с автоподключением моста
         if not background_only:
-            open_jarvis_window(LOCAL_PANEL_URL)
+            open_jarvis_window(app_url)
         return
 
     stop_event = threading.Event()
@@ -128,12 +143,12 @@ def main() -> None:
 
     if keyboard:
         try:
-            keyboard.add_hotkey(hotkey, lambda: open_jarvis_window(LOCAL_PANEL_URL))
+            keyboard.add_hotkey(hotkey, lambda: open_jarvis_window(build_jarvis_app_url(cfg)))
         except Exception:
             pass
 
     if not background_only:
-        open_jarvis_window(LOCAL_PANEL_URL)
+        open_jarvis_window(app_url)
 
     if pystray and Image:
         def toggle_startup(icon, _item):
@@ -146,7 +161,15 @@ def main() -> None:
             set_windows_startup(next_val)
 
         menu = pystray.Menu(
-            pystray.MenuItem("Открыть JARVIS", lambda icon, item: open_jarvis_window(LOCAL_PANEL_URL), default=True),
+            pystray.MenuItem(
+                "Открыть JARVIS",
+                lambda icon, item: open_jarvis_window(build_jarvis_app_url(cfg)),
+                default=True,
+            ),
+            pystray.MenuItem(
+                "Локальная панель моста",
+                lambda icon, item: open_jarvis_window(LOCAL_PANEL_URL),
+            ),
             pystray.MenuItem(
                 "Автозапуск с Windows",
                 toggle_startup,
@@ -159,7 +182,7 @@ def main() -> None:
             ),
             pystray.MenuItem("Выход из JARVIS", shutdown_all),
         )
-        tray = pystray.Icon("jarvis_assistant", create_tray_icon_image(), f"JARVIS ({hotkey})", menu)
+        tray = pystray.Icon("jarvis_assistant", create_tray_icon_image(), f"JARVIS 24/7 ({hotkey})", menu)
         tray.run()
     else:
         stop_event.wait()

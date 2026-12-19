@@ -625,8 +625,8 @@ export function AssistantView({
                 onChange={(val) => onUpdateSettings({ autoSpeak: val })}
               />
               <ToggleRow
-                label="Непрерывный диалог"
-                description="Снова включать микрофон после завершения ответа."
+                label="Непрерывный диалог (24/7)"
+                description="Слушать снова после ответа. Скажите «Джарвис, стоп», чтобы остановить до ручного запуска."
                 checked={settings.continuousMode}
                 onChange={(val) => onUpdateSettings({ continuousMode: val })}
               />

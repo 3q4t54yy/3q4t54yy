@@ -4,7 +4,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import type { PackageInfo, PackageManifestItem } from '../src/types/jarvis.ts';
 
-export const PACKAGE_VERSION = '1.1.0';
+export const PACKAGE_VERSION = '1.2.0';
 export const PACKAGE_RELEASE_DATE = '2026-12-19';
 export const PACKAGE_FILENAME = `JARVIS-Windows-Desktop-v${PACKAGE_VERSION}.zip`;
 

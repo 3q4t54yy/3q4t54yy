@@ -42,7 +42,7 @@ try:
 except ImportError:
     pyautogui = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app"
@@ -72,6 +72,8 @@ ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
     f"http://{HOST}:{PORT}",
     f"http://localhost:{PORT}",
+    "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
+    "https://ais-pre-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
 }
 
 HOME = Path.home()
@@ -1384,7 +1386,7 @@ def make_handler(cfg: dict[str, Any]):
                 parsed = urllib.parse.urlparse(web_url)
                 if parsed.scheme and parsed.netloc:
                     allowed.add(f"{parsed.scheme}://{parsed.netloc}")
-            return origin in allowed or origin.endswith(".run.app")
+            return origin in allowed
 
         def _send_json(self, status: int, body: dict[str, Any]) -> None:
             origin = self.headers.get("Origin")
