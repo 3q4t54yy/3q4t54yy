@@ -1,5 +1,5 @@
 """
-JARVIS Desktop App Launcher & 24/7 System Tray Service (Windows x64, v1.2.0)
+JARVIS Desktop App Launcher & 24/7 System Tray Service (Windows x64, v1.2.1)
 - Запускает полноценный онлайн-интерфейс JARVIS (Charon / Fenrir / Puck, потоковый ИИ,
   24/7 непрерывный диалог, голосовая команда «Джарвис, стоп») в отдельном окне приложения
   Chrome / Edge (--app=...) без вкладок и адресной строки.

@@ -42,10 +42,10 @@ try:
 except ImportError:
     pyautogui = None
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 HOST = "127.0.0.1"
 PORT = 47821
-DEFAULT_WEB_URL = "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app"
+DEFAULT_WEB_URL = "https://jarvis-6707.ai.studio"
 
 
 def get_config_dir() -> Path:
@@ -72,6 +72,7 @@ ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
     f"http://{HOST}:{PORT}",
     f"http://localhost:{PORT}",
+    "https://jarvis-6707.ai.studio",
     "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
     "https://ais-pre-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
 }
@@ -220,7 +221,12 @@ def load_or_create_config() -> dict[str, Any]:
             if isinstance(cfg, dict) and cfg.get("token"):
                 changed = False
                 current_url = str(cfg.get("webUrl") or "").strip()
-                if not current_url or current_url in ("http://localhost:3000", "http://127.0.0.1:3000"):
+                if not current_url or current_url in (
+                    "http://localhost:3000",
+                    "http://127.0.0.1:3000",
+                    "https://ais-dev-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
+                    "https://ais-pre-gwxsx6eyzoi7zicjgkxmj3-792130817017.asia-northeast1.run.app",
+                ):
                     cfg["webUrl"] = DEFAULT_WEB_URL
                     changed = True
                 if "geminiApiKey" not in cfg:
