@@ -39,19 +39,22 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 function stripMarkdownForSpeech(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' (блок кода) ')
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[#*_>~|]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 900);
+    .trim();
+  if (cleaned.length <= 360) return cleaned;
+  const slice = cleaned.slice(0, 360);
+  const lastDot = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  return lastDot > 120 ? slice.slice(0, lastDot + 1) : slice;
 }
 
 
-export type TtsEngineLabel = 'neural-stream' | 'neural-mp3' | null;
+export type TtsEngineLabel = 'elevenlabs' | 'neural-stream' | 'neural-mp3' | null;
 
 interface UseJarvisVoiceOptions {
   voice: MaleVoiceId;
@@ -699,7 +702,8 @@ export function useJarvisVoice({
       isSpeakingRef.current = true;
       setIsSynthesizing(false);
       setIsSpeaking(true);
-      setActiveTtsEngine('neural-mp3');
+      const unaryEngine = String(data.engine || '');
+      setActiveTtsEngine(unaryEngine.includes('elevenlabs') ? 'elevenlabs' : 'neural-mp3');
       startSpeakingPulse();
       await audio.play();
       return true;
@@ -766,6 +770,7 @@ export function useJarvisVoice({
           });
 
           const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          const streamEngine = (res.headers.get('x-tts-engine') || '').toLowerCase();
 
           if (res.ok && res.body && contentType.includes('audio/mpeg')) {
             const arr = await res.arrayBuffer();
@@ -780,7 +785,7 @@ export function useJarvisVoice({
             isSpeakingRef.current = true;
             setIsSynthesizing(false);
             setIsSpeaking(true);
-            setActiveTtsEngine('neural-stream');
+            setActiveTtsEngine(streamEngine.includes('elevenlabs') ? 'elevenlabs' : 'neural-stream');
             startSpeakingPulse();
             src.onended = () => {
               if (epoch !== playbackEpochRef.current) return;
@@ -844,7 +849,7 @@ export function useJarvisVoice({
                 isSpeakingRef.current = true;
                 setIsSynthesizing(false);
                 setIsSpeaking(true);
-                setActiveTtsEngine('neural-stream');
+                setActiveTtsEngine(streamEngine.includes('elevenlabs') ? 'elevenlabs' : 'neural-stream');
               }
             }
 

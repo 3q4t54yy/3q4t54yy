@@ -12,6 +12,7 @@ import {
   synthesizeRussianSpeech,
   transcribeRussianAudio,
 } from './server/gemini.ts';
+import { isElevenLabsConfigured } from './server/elevenlabs.ts';
 import { buildWindowsPackage, PACKAGE_FILENAME } from './server/windowsPackage.ts';
 import { fetchLatestWindowsRelease } from './server/githubRelease.ts';
 
@@ -20,13 +21,13 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const chatSchema = z.object({
-  message: z.string().min(1).max(4000),
+  message: z.string().min(1).max(8000),
   previousInteractionId: z.string().max(200).optional(),
   historyFallback: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        text: z.string().max(3000),
+        text: z.string().max(4000),
       })
     )
     .max(12)
@@ -78,7 +79,8 @@ async function startServer() {
       service: 'jarvis-server',
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       fastModel: 'gemini-3.5-flash-lite',
-      ttsModel: 'edge-neural-brian-ru',
+      elevenlabsConfigured: isElevenLabsConfigured(),
+      ttsModel: isElevenLabsConfigured() ? 'elevenlabs-flash-v2.5' : 'edge-neural-brian-ru',
       windowsExeBuildSupported: false,
       windowsBuildReason:
         'Сервер работает на Linux без компилятора Windows PE (Inno Setup / NSIS).',
@@ -114,6 +116,12 @@ async function startServer() {
       }
     };
 
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': ping\n\n');
+      }
+    }, 3000);
+
     try {
       const result = await runJarvisChat(parsed.data, {
         onDelta: (chunk) => writeEvent('delta', { text: chunk }),
@@ -126,6 +134,7 @@ async function startServer() {
       const formatted = formatApiError(err);
       writeEvent('error', { status: formatted.status, error: formatted.error });
     } finally {
+      clearInterval(heartbeat);
       inFlightChatKeys.delete(dedupeKey);
       if (!res.writableEnded) {
         res.end();
@@ -161,10 +170,11 @@ async function startServer() {
 
     let sentAny = false;
     try {
-      await streamRussianSpeechPCM(parsed.data.text, parsed.data.voice, (chunk, mimeType) => {
+      await streamRussianSpeechPCM(parsed.data.text, parsed.data.voice, (chunk, mimeType, engine) => {
         if (res.writableEnded || chunk.byteLength === 0) return;
         if (!sentAny) {
           res.setHeader('Content-Type', mimeType);
+          res.setHeader('X-TTS-Engine', engine);
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('X-Accel-Buffering', 'no');
           res.flushHeaders?.();

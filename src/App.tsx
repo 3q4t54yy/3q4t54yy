@@ -335,17 +335,28 @@ export default function App() {
           .slice(-6)
           .map((m) => ({ role: m.role, text: m.text }));
 
-        const res = await fetch('/api/chat/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: text,
-            previousInteractionId: prevIdRef.current,
-            historyFallback,
-            bridgeConnected: bridgeHealthRef.current.connected || Boolean(settingsRef.current.bridgeToken.trim()),
-          }),
-          signal: controller.signal,
-        });
+        const fetchChatStream = () =>
+          fetch('/api/chat/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: text,
+              previousInteractionId: prevIdRef.current,
+              historyFallback,
+              bridgeConnected: bridgeHealthRef.current.connected || Boolean(settingsRef.current.bridgeToken.trim()),
+            }),
+            signal: controller.signal,
+          });
+
+        let res: Response;
+        try {
+          res = await fetchChatStream();
+        } catch (firstErr) {
+          if ((firstErr as { name?: string })?.name === 'AbortError') throw firstErr;
+          setThinkingStatus('Переподключаюсь к серверу…');
+          await new Promise((r) => window.setTimeout(r, 450));
+          res = await fetchChatStream();
+        }
 
         if (!res.ok || !res.body) {
           let errText = 'Не удалось получить ответ от сервера JARVIS.';
@@ -379,6 +390,7 @@ export default function App() {
             let eventName = 'message';
             let dataStr = '';
             for (const line of rawBlock.split('\n')) {
+              if (line.startsWith(':')) continue;
               if (line.startsWith('event:')) eventName = line.slice(6).trim();
               else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
             }
@@ -423,6 +435,10 @@ export default function App() {
           : [];
         if (autoActions.length > 0 && (bridgeHealthRef.current.connected || settingsRef.current.bridgeToken.trim())) {
           const bridgeResults: string[] = [];
+          let bridgeFailures = 0;
+          if (autoActions.length > 1) {
+            setThinkingStatus(`Выполняю шаги на Windows (${autoActions.length})…`);
+          }
           for (const action of autoActions) {
             try {
               const exec = await dispatchWindowsAction(
@@ -436,14 +452,17 @@ export default function App() {
                 setBridgeHealth((prev) => ({ ...prev, connected: true, checking: false }));
               }
             } catch {
+              bridgeFailures += 1;
               bridgeResults.push('Не удалось связаться с компьютером. Проверьте, запущен ли JARVIS в трее.');
             }
           }
-          if (bridgeResults.length > 0) {
-            const cleanResults = bridgeResults.join(' ');
-            // Replace placeholder reply with crisp spoken completion result!
-            finalReply = cleanResults.includes('Не удалось') ? cleanResults : `${cleanResults}`;
+          if (bridgeFailures > 0) {
+            finalReply = 'Не удалось записать все файлы на компьютер. Проверьте, запущен ли JARVIS в трее — копия проекта сохранена в «Документы».';
+          } else if (autoActions.length === 1 && bridgeResults.length > 0) {
+            // Single action: speak crisp exact completion message
+            finalReply = bridgeResults[0];
           }
+          // Multi-step project builds keep the crisp AI agent summary ("Готово! Проект ... создан и открыт.")
         }
 
         updateAssistant((m) => ({
@@ -488,7 +507,11 @@ export default function App() {
           return;
         }
         chatAbortRef.current = null;
-        const message = err instanceof Error ? err.message : 'Ошибка соединения с сервером.';
+        const rawMessage = err instanceof Error ? err.message : '';
+        const message =
+          !rawMessage || rawMessage.toLowerCase().includes('failed to fetch') || rawMessage.toLowerCase().includes('networkerror')
+            ? 'Потеряна связь с сервером на секунду. Повторите команду — я на связи.'
+            : rawMessage;
         setIsThinking(false);
         setThinkingStatus(null);
         inFlightRef.current = false;

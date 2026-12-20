@@ -636,7 +636,9 @@ export function AssistantView({
                   <p className="mt-2 text-[11px] text-slate-500">
                     Активный движок речи:{' '}
                     <span className="text-slate-300">
-                      {activeTtsEngine === 'neural-stream'
+                      {activeTtsEngine === 'elevenlabs'
+                        ? 'ElevenLabs Flash v2.5'
+                        : activeTtsEngine === 'neural-stream'
                         ? 'Neural Voice (ru-RU)'
                         : 'Neural MP3 (ru-RU)'}
                     </span>

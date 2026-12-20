@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { safeCalculate } from './mathParser.ts';
+import {
+  isElevenLabsConfigured,
+  isElevenLabsReady,
+  streamElevenLabsAudio,
+  synthesizeElevenLabsMp3,
+} from './elevenlabs.ts';
 import type {
   MaleVoiceId,
   PendingConfirmation,
@@ -39,19 +45,24 @@ export const audioAi = new GoogleGenAI({
   },
 });
 
-const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, быстрый голосовой десктоп-ассистент с уверенным, спокойным и чётким мужским характером.
+const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, мощный голосовой ИИ-агент и десктоп-ассистент с уверенным, спокойным мужским характером.
 
 Правила:
 1. Отвечай ТОЛЬКО на русском языке. Очень кратко, живо и естественно для озвучки вслух (1–2 коротких предложения без лишнего Markdown).
 2. Помни контекст текущего разговора.
 3. Для вычислений используй calculate.
-4. Для создания отчётов, конспектов и текстовых файлов используй create_document.
+4. Для создания отчётов, конспектов и текстовых документов используй create_document.
 5. Для писем и сообщений Telegram используй draft_message (никогда не отправляй автоматически).
-6. Для любых действий на Windows (открыть Chrome, любой сайт, поиск в Google/YouTube, запуск/закрытие программ, папки, файлы, громкость, музыка/медиа, скриншот, окна) используй windows_action немедленно.
-   - Для открытия сайта ВСЕГДА передавай полный URL с https:// в target (например https://www.youtube.com, https://vk.com, https://web.telegram.org).
+6. Для создания ЛЮБЫХ проектов, сайтов, веб-приложений, игр, скриптов, ботов и программ (например «сделай проект», «создай сайт», «напиши калькулятор», «сделай игру») ВСЕГДА вызывай build_project!
+   - Генерируй ПОЛНЫЙ, рабочий, красивый, самодостаточный код без заглушек и TODO.
+   - Для веб-проектов всегда создавай рабочие файлы (index.html, style.css, app.js) с современным дизайном и указывай openEntry: "index.html", чтобы проект сразу открылся в браузере на Windows.
+   - Для Python/Node проектов создавай main.py/README.md и нужные файлы.
+   - НИКОГДА не создавай пустую папку без файлов и не говори «я не могу создавать проекты»!
+7. Для остальных действий на Windows (открыть Chrome, любой сайт, поиск в Google/YouTube, запуск/закрытие программ, папки, файлы, громкость, музыка/медиа, скриншот, окна) используй windows_action немедленно.
+   - Для открытия сайта ВСЕГДА передавай полный URL с https:// в target.
    - Никогда не выдумывай успешное выполнение на Windows, если мост отключён (bridge_offline).
    - Для опасных действий (delete_file, close_app, type_text) система сама запросит подтверждение.
-7. Если живой поиск в интернете недоступен из-за квоты, честно отметь это и ответь кратко по своим знаниям.`;
+8. Если живой поиск в интернете недоступен из-за квоты, честно отметь это и ответь кратко по своим знаниям.`;
 
 const FUNCTION_TOOLS = [
   {
@@ -96,6 +107,45 @@ const FUNCTION_TOOLS = [
         body: { type: 'string' },
       },
       required: ['channel', 'subject', 'body'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'build_project',
+    description: 'Создаёт полноценный рабочий многофайловый проект (сайт, веб-приложение, игру, Python/JS скрипт, бота) прямо на рабочем столе Windows (Desktop/<projectName>), сохраняет его копию в Документах и автоматически открывает готовый проект.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectName: {
+          type: 'string',
+          description: 'Короткое латинское или кириллическое имя папки проекта без пробелов и спецсимволов (например MyPortfolio, CalculatorApp, SnakeGame, TelegramBot).',
+        },
+        summary: {
+          type: 'string',
+          description: 'Краткое описание готового проекта на русском (1 предложение).',
+        },
+        files: {
+          type: 'array',
+          description: 'Полный список рабочих файлов проекта с готовым кодом без заглушек (обычно 2–5 файлов).',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Относительный путь файла внутри проекта, например index.html, style.css, app.js, main.py, README.md.' },
+              content: { type: 'string', description: 'Полный рабочий исходный код файла.' },
+            },
+            required: ['path', 'content'],
+          },
+        },
+        openEntry: {
+          type: 'string',
+          description: 'Относительный путь главного файла для автоматического открытия (например index.html).',
+        },
+        openInVscode: {
+          type: 'boolean',
+          description: 'Открыть ли VS Code после создания файлов (по умолчанию true для Python/Node проектов).',
+        },
+      },
+      required: ['projectName', 'summary', 'files'],
     },
   },
   {
@@ -147,6 +197,7 @@ const ACTION_LABELS: Record<string, string> = {
   calculate: 'Вычисление',
   create_document: 'Создание документа',
   draft_message: 'Подготовка черновика',
+  build_project: 'Создание проекта',
   windows_action: 'Команда Windows',
 };
 
@@ -265,11 +316,11 @@ const PREWARM_PHRASES = [
 
 let prewarmStarted = false;
 export function prewarmEdgeTts(): void {
-  if (prewarmStarted) return;
+  if (prewarmStarted || isElevenLabsConfigured()) return;
   prewarmStarted = true;
   void (async () => {
     for (const phrase of PREWARM_PHRASES) {
-      const key = `Charon:${phrase}`;
+      const key = `edge:Charon:${phrase}`;
       if (ttsCache.has(key)) continue;
       try {
         const buf = await synthesizeEdgeNeuralMp3(phrase, 'Charon');
@@ -365,7 +416,7 @@ function analyzeIntent(message: string): {
     ) && !/(файл|папк|на\s+компьютере|на\s+рабочем\s+столе)/i.test(lower);
 
   const needsFunctionTools =
-    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|telegram|черновик|открой|зайди|запусти|закрой|сверни|разверни|папк|файл|переименуй|напечатай|введи\s+текст|chrome|хром|youtube|ютуб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор)/i.test(
+    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|telegram|черновик|открой|зайди|запусти|закрой|сверни|разверни|папк|файл|переименуй|напечатай|введи\s+текст|chrome|хром|youtube|ютуб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор|проект|прое[кх]т|proekt|loyiha|програм|приложен|код|скрипт|страниц|лендинг|портфолио|игр|бот|html|css|js|javascript|python|питон|react|веб|сайт|создай|сделай|напиши|построй|разработ|сгенерир|собери)/i.test(
       lower
     );
 
@@ -842,6 +893,7 @@ export async function runJarvisChat(
 
   // Run fast tool-enabled interaction if not already answered via search
   if (!currentInteraction) {
+    streamHandlers?.onStatus?.('Планирую и выполняю задачу…');
     currentInteraction = (await retryTransient(() =>
       withTimeout(
         ai.interactions.create({
@@ -855,8 +907,8 @@ export async function runJarvisChat(
           store: true,
           stream: false,
         } as Parameters<typeof ai.interactions.create>[0]),
-        20_000,
-        'выполнение команды'
+        45_000,
+        'выполнение задачи ИИ-агентом'
       )
     )) as UnaryInteraction;
   }
@@ -983,6 +1035,122 @@ export async function runJarvisChat(
           detail: `${channel === 'telegram' ? 'Telegram' : 'Email'}: ${subject}`,
           args: { channel, recipient, subject },
         });
+      } else if (callName === 'build_project') {
+        const rawName = String(rawArgs.projectName ?? 'JarvisProject').trim();
+        const safeFolder =
+          rawName
+            .replace(/[^a-zA-Zа-яА-ЯёЁ0-9_-]/g, '_')
+            .replace(/_+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 48) || 'JarvisProject';
+        const projSummary = String(rawArgs.summary ?? `Проект ${safeFolder}`).trim();
+        const rawFiles = Array.isArray(rawArgs.files) ? rawArgs.files : [];
+        const cleanFiles: Array<{ path: string; content: string }> = [];
+
+        for (const f of rawFiles.slice(0, 12)) {
+          if (!f || typeof f !== 'object') continue;
+          const obj = f as Record<string, unknown>;
+          const rawRel = String(obj.path ?? '').replace(/\\/g, '/').trim();
+          if (!rawRel || rawRel.startsWith('/') || rawRel.includes('..') || /^[a-zA-Z]:/.test(rawRel)) continue;
+          const safeRel = rawRel
+            .split('/')
+            .map((seg) => seg.replace(/[<>:"|?*]/g, '_').trim())
+            .filter((seg) => seg && seg !== '.' && seg !== '..')
+            .join('/');
+          if (!safeRel) continue;
+          cleanFiles.push({ path: safeRel, content: String(obj.content ?? '') });
+        }
+
+        if (cleanFiles.length === 0) {
+          toolOutput = { status: 'error', error: 'Не передано ни одного корректного файла для проекта.' };
+          toolLogs.push({
+            id: callId,
+            name: callName,
+            label: ACTION_LABELS[callName],
+            status: 'failed',
+            detail: 'Пустой список файлов',
+          });
+        } else {
+          // Always save a complete downloadable copy inside JARVIS Documents library
+          const now = new Date().toISOString();
+          const bundleMd = [
+            `# ${safeFolder}`,
+            '',
+            projSummary,
+            '',
+            ...cleanFiles.flatMap((f) => [
+              `## \`${f.path}\``,
+              '',
+              '```' + (f.path.split('.').pop() || ''),
+              f.content,
+              '```',
+              '',
+            ]),
+          ].join('\n');
+          documentsCreated.push({
+            id: crypto.randomUUID(),
+            title: `Проект_${safeFolder}`,
+            kind: 'document',
+            format: 'md',
+            content: bundleMd,
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          const basePath = `Desktop/${safeFolder}`;
+          if (payload.bridgeConnected) {
+            autoWindowsActions.push({ action: 'create_folder', path: basePath });
+            for (const f of cleanFiles) {
+              autoWindowsActions.push({
+                action: 'create_file',
+                path: `${basePath}/${f.path}`,
+                content: f.content,
+              });
+            }
+            const openEntryRaw = typeof rawArgs.openEntry === 'string' ? rawArgs.openEntry.replace(/\\/g, '/').trim() : '';
+            const matchingEntry =
+              cleanFiles.find((f) => f.path.toLowerCase() === openEntryRaw.toLowerCase()) ||
+              cleanFiles.find((f) => f.path.toLowerCase().endsWith('index.html'));
+            if (matchingEntry) {
+              autoWindowsActions.push({
+                action: 'open_document',
+                path: `${basePath}/${matchingEntry.path}`,
+              });
+            }
+            if (rawArgs.openInVscode === true || (!matchingEntry && cleanFiles.length > 0)) {
+              autoWindowsActions.push({ action: 'launch_app', target: 'vscode' });
+            }
+            toolOutput = {
+              status: 'project_built_and_dispatched',
+              folder: basePath,
+              fileCount: cleanFiles.length,
+              summary: projSummary,
+              opened: matchingEntry?.path || (rawArgs.openInVscode ? 'vscode' : undefined),
+            };
+            toolLogs.push({
+              id: callId,
+              name: callName,
+              label: ACTION_LABELS[callName],
+              status: 'completed',
+              detail: `${safeFolder}: ${cleanFiles.length} файлов (${cleanFiles.map((f) => f.path).join(', ')})`,
+              args: { projectName: safeFolder, fileCount: cleanFiles.length },
+            });
+          } else {
+            toolOutput = {
+              status: 'project_saved_library_only',
+              folder: basePath,
+              fileCount: cleanFiles.length,
+              summary: projSummary,
+            };
+            toolLogs.push({
+              id: callId,
+              name: callName,
+              label: ACTION_LABELS[callName],
+              status: 'bridge_required',
+              detail: `${safeFolder} (${cleanFiles.length} файлов сохранено в «Документы» — мост Windows отключён)`,
+            });
+          }
+        }
       } else if (callName === 'windows_action') {
         const action = String(rawArgs.action ?? 'launch_app') as WindowsActionPayload['action'];
         const summary = String(rawArgs.summary ?? action);
@@ -1082,12 +1250,14 @@ export async function runJarvisChat(
       });
     }
 
-    // FAST EXIT: If all tool calls were dispatched Windows actions or confirmations, skip the slow 2nd LLM round-trip!
+    // FAST EXIT: If all tool calls were dispatched Windows actions, built projects, or confirmations, skip the slow 2nd LLM round-trip!
     const onlyInstantTools = resultSteps.every((step) => {
       try {
         const parsed = JSON.parse(step.result) as { status?: string };
         return (
           parsed.status === 'dispatched_to_local_bridge' ||
+          parsed.status === 'project_built_and_dispatched' ||
+          parsed.status === 'project_saved_library_only' ||
           parsed.status === 'awaiting_user_confirmation' ||
           parsed.status === 'draft_saved_awaiting_confirmation' ||
           parsed.status === 'bridge_offline'
@@ -1099,7 +1269,24 @@ export async function runJarvisChat(
 
     if (onlyInstantTools && round === 0) {
       let fastReply = '';
-      if (autoWindowsActions.length > 0) {
+      const builtProj = resultSteps
+        .map((s) => {
+          try {
+            return JSON.parse(s.result) as { status?: string; folder?: string; fileCount?: number; summary?: string; opened?: string };
+          } catch {
+            return {};
+          }
+        })
+        .find((p) => p.status === 'project_built_and_dispatched' || p.status === 'project_saved_library_only');
+
+      if (builtProj) {
+        const folderName = String(builtProj.folder || 'Desktop').split('/').pop() || 'проект';
+        if (builtProj.status === 'project_built_and_dispatched') {
+          fastReply = `Готово! Проект ${folderName} из ${builtProj.fileCount} файлов создан на рабочем столе${builtProj.opened ? ' и открыт' : ''}. Копия сохранена в разделе «Документы».`;
+        } else {
+          fastReply = `Готово! Собрал проект ${folderName} из ${builtProj.fileCount} файлов и сохранил в «Документы». Подключите мост Windows, чтобы сразу записать его на рабочий стол.`;
+        }
+      } else if (autoWindowsActions.length > 0) {
         const summaries = toolLogs
           .filter((l) => l.name === 'windows_action' && l.status === 'completed' && l.detail)
           .map((l) => l.detail!);
@@ -1182,7 +1369,27 @@ export async function synthesizeRussianSpeech(
     throw new Error('Нет текста для озвучивания.');
   }
 
-  const cacheKey = `${voice}:${cleanText}`;
+  // Prefer ElevenLabs Flash v2.5 when configured (cached to save credits!)
+  if (isElevenLabsReady()) {
+    const elKey = `elevenlabs:${voice}:${cleanText}`;
+    const elCached = ttsCache.get(elKey);
+    if (elCached) {
+      return { ...elCached, cached: true, engine: 'elevenlabs-cache' };
+    }
+    try {
+      const mp3Buf = await synthesizeElevenLabsMp3(cleanText, voice);
+      const result = {
+        audioBase64: mp3Buf.toString('base64'),
+        mimeType: 'audio/mpeg',
+      };
+      cacheTtsResult(elKey, result);
+      return { ...result, cached: false, engine: 'elevenlabs-flash-v2.5' };
+    } catch (err) {
+      console.warn('[TTS] ElevenLabs unavailable, falling back to Edge Neural:', err instanceof Error ? err.message : 'error');
+    }
+  }
+
+  const cacheKey = `edge:${voice}:${cleanText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return { ...cached, cached: true, engine: 'edge-neural-cache' };
@@ -1201,24 +1408,50 @@ export async function synthesizeRussianSpeech(
 export async function streamRussianSpeechPCM(
   text: string,
   voice: MaleVoiceId = 'Charon',
-  onChunk: (chunk: Buffer, mimeType: string) => void
+  onChunk: (chunk: Buffer, mimeType: string, engine: string) => void
 ): Promise<string> {
   const cleanText = cleanTextForSpeech(text);
   if (!cleanText) {
     throw new Error('Нет текста для озвучивания.');
   }
 
-  const cacheKey = `${voice}:${cleanText}`;
+  // Prefer ElevenLabs Flash v2.5 with true real-time chunk streaming (cached to save credits!)
+  if (isElevenLabsReady()) {
+    const elKey = `elevenlabs-stream:${voice}:${cleanText}`;
+    const elCached = ttsCache.get(elKey);
+    if (elCached && elCached.audioBase64) {
+      onChunk(Buffer.from(elCached.audioBase64, 'base64'), elCached.mimeType, 'elevenlabs-cache');
+      return 'elevenlabs-cache';
+    }
+    try {
+      let emitted = false;
+      const streamed = await streamElevenLabsAudio(cleanText, voice, (chunk, mimeType) => {
+        emitted = true;
+        onChunk(chunk, mimeType, 'elevenlabs-flash-v2.5');
+      });
+      if (streamed.buffer.byteLength < 1_500_000) {
+        cacheTtsResult(elKey, {
+          audioBase64: streamed.buffer.toString('base64'),
+          mimeType: streamed.mimeType,
+        });
+      }
+      if (emitted) return 'elevenlabs-flash-v2.5';
+    } catch (err) {
+      console.warn('[TTS stream] ElevenLabs unavailable, falling back to Edge Neural:', err instanceof Error ? err.message : 'error');
+    }
+  }
+
+  const cacheKey = `edge:${voice}:${cleanText}`;
   const cachedMp3 = ttsCache.get(cacheKey);
   if (cachedMp3 && cachedMp3.audioBase64) {
-    onChunk(Buffer.from(cachedMp3.audioBase64, 'base64'), cachedMp3.mimeType);
+    onChunk(Buffer.from(cachedMp3.audioBase64, 'base64'), cachedMp3.mimeType, 'edge-neural-cache');
     return 'edge-neural-cache';
   }
 
   // Consistent single neural male voice (zero API key, zero quota exhaustion, persistent socket!)
   const mp3Buf = await synthesizeEdgeNeuralMp3(cleanText, voice);
   cacheTtsResult(cacheKey, { audioBase64: mp3Buf.toString('base64'), mimeType: 'audio/mpeg' });
-  onChunk(mp3Buf, 'audio/mpeg');
+  onChunk(mp3Buf, 'audio/mpeg', 'edge-neural-brian');
   return 'edge-neural-brian';
 }
 
