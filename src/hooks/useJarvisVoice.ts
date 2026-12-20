@@ -50,20 +50,8 @@ function stripMarkdownForSpeech(text: string): string {
     .slice(0, 900);
 }
 
-function pickRussianMaleVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  const ruVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ru'));
-  if (ruVoices.length === 0) return null;
-  const maleHints = ['pavel', 'dmitry', 'yuri', 'maxim', 'nikolay', 'alex', 'boris', 'ivan', 'male'];
-  for (const hint of maleHints) {
-    const match = ruVoices.find((v) => v.name.toLowerCase().includes(hint));
-    if (match) return match;
-  }
-  return ruVoices[0];
-}
 
-export type TtsEngineLabel = 'gemini-stream' | 'gemini-wav' | 'browser-ru' | null;
+export type TtsEngineLabel = 'neural-stream' | 'neural-mp3' | null;
 
 interface UseJarvisVoiceOptions {
   voice: MaleVoiceId;
@@ -130,10 +118,12 @@ export function useJarvisVoice({
   const recordedChunksRef = useRef<Blob[]>([]);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const restartTimerRef = useRef<number | null>(null);
+  const utteranceDebounceTimerRef = useRef<number | null>(null);
   const transientErrorRef = useRef<string | null>(null);
   const isSpeakingRef = useRef<boolean>(false);
   const isSynthesizingRef = useRef<boolean>(false);
   const finalBufferRef = useRef<string>('');
+  const latestCombinedRef = useRef<string>('');
   const cancelledRef = useRef<boolean>(false);
   const submittedTranscriptRef = useRef<boolean>(false);
   const speakingPulseTimerRef = useRef<number | null>(null);
@@ -150,18 +140,7 @@ export function useJarvisVoice({
     }
   }, [volume, speakerMuted]);
 
-  // Preload browser Russian voices
-  useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-      const handleVoices = () => window.speechSynthesis.getVoices();
-      window.speechSynthesis.addEventListener?.('voiceschanged', handleVoices);
-      return () => {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoices);
-      };
-    }
-    return undefined;
-  }, []);
+  // No browser speechSynthesis preload — JARVIS uses a single consistent neural male voice
 
   const ensureAudioContext = useCallback((): AudioContext | null => {
     try {
@@ -331,6 +310,10 @@ export function useJarvisVoice({
       window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
     }
+    if (utteranceDebounceTimerRef.current !== null) {
+      window.clearTimeout(utteranceDebounceTimerRef.current);
+      utteranceDebounceTimerRef.current = null;
+    }
   }, []);
 
   const stopListening = useCallback(() => {
@@ -406,6 +389,7 @@ export function useJarvisVoice({
     submittedTranscriptRef.current = false;
     transientErrorRef.current = null;
     finalBufferRef.current = '';
+    latestCombinedRef.current = '';
     setInterimText('');
 
     const Ctor = getSpeechRecognitionCtor();
@@ -441,11 +425,33 @@ export function useJarvisVoice({
       setRecognitionEngine('web-speech');
       const rec = new Ctor();
       rec.lang = 'ru-RU';
-      rec.continuous = false;
+      // Stay open continuously so natural mid-sentence pauses NEVER cut the user off!
+      rec.continuous = true;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
       recognitionRef.current = rec;
       setIsListening(true);
+
+      const submitCompleteUtterance = (raw: string) => {
+        const cleaned = raw.trim();
+        if (!cleaned || cancelledRef.current || submittedTranscriptRef.current) return;
+        submittedTranscriptRef.current = true;
+        if (utteranceDebounceTimerRef.current !== null) {
+          window.clearTimeout(utteranceDebounceTimerRef.current);
+          utteranceDebounceTimerRef.current = null;
+        }
+        finalBufferRef.current = '';
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+        stopMeter();
+        setIsListening(false);
+        setInterimText('');
+        onTranscriptRef.current(cleaned);
+      };
 
       rec.onresult = (event) => {
         let interim = '';
@@ -459,9 +465,10 @@ export function useJarvisVoice({
           }
         }
         const combined = (finalBufferRef.current + interim).trim();
+        latestCombinedRef.current = combined;
         setInterimText(combined);
 
-        // Instant 0ms voice stop detection on interim OR final transcript (never wait for silence!)
+        // Instant 0ms voice stop detection on interim OR final transcript (never wait!)
         if (
           combined &&
           !cancelledRef.current &&
@@ -470,7 +477,12 @@ export function useJarvisVoice({
         ) {
           submittedTranscriptRef.current = true;
           cancelledRef.current = true;
+          if (utteranceDebounceTimerRef.current !== null) {
+            window.clearTimeout(utteranceDebounceTimerRef.current);
+            utteranceDebounceTimerRef.current = null;
+          }
           finalBufferRef.current = '';
+          latestCombinedRef.current = '';
           try {
             rec.abort();
           } catch {
@@ -480,6 +492,18 @@ export function useJarvisVoice({
           stopMeter();
           setIsListening(false);
           setInterimText('');
+          return;
+        }
+
+        // Wait until user actually finishes the entire sentence (1.8s silence after last spoken word)
+        if (combined && !cancelledRef.current && !submittedTranscriptRef.current) {
+          if (utteranceDebounceTimerRef.current !== null) {
+            window.clearTimeout(utteranceDebounceTimerRef.current);
+          }
+          utteranceDebounceTimerRef.current = window.setTimeout(() => {
+            utteranceDebounceTimerRef.current = null;
+            submitCompleteUtterance(latestCombinedRef.current || finalBufferRef.current || combined);
+          }, 1800);
         }
       };
 
@@ -501,14 +525,21 @@ export function useJarvisVoice({
         const finalText = finalBufferRef.current.trim();
         const errCode = transientErrorRef.current;
         transientErrorRef.current = null;
+        if (utteranceDebounceTimerRef.current !== null) {
+          window.clearTimeout(utteranceDebounceTimerRef.current);
+          utteranceDebounceTimerRef.current = null;
+        }
         recognitionRef.current = null;
         stopMeter();
         setInterimText('');
 
-        if (!cancelledRef.current && !submittedTranscriptRef.current && finalText) {
+        if (!cancelledRef.current && !submittedTranscriptRef.current && (finalText || latestCombinedRef.current.trim())) {
+          const toSend = (latestCombinedRef.current.trim() || finalText);
           submittedTranscriptRef.current = true;
+          finalBufferRef.current = '';
+          latestCombinedRef.current = '';
           setIsListening(false);
-          onTranscriptRef.current(finalText);
+          onTranscriptRef.current(toSend);
           return;
         }
 
@@ -520,7 +551,7 @@ export function useJarvisVoice({
           !isSpeakingRef.current &&
           !isSynthesizingRef.current
         ) {
-          const delayMs = errCode === 'network' ? 1400 : 220;
+          const delayMs = errCode === 'network' ? 1200 : 200;
           restartTimerRef.current = window.setTimeout(() => {
             restartTimerRef.current = null;
             if (
@@ -608,62 +639,7 @@ export function useJarvisVoice({
     }
   }, []);
 
-  // Fallback #2: Native browser Russian male speech (instant, zero quota!)
-  const speakWithBrowserFallback = useCallback(
-    (cleanText: string, epoch: number, onDone?: () => void): boolean => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        utterance.lang = 'ru-RU';
-        utterance.rate = 1.04;
-        utterance.pitch = 0.88; // Clear calm male baritone
-        utterance.volume = mutedRef.current ? 0 : 1;
-        const ruVoice = pickRussianMaleVoice();
-        if (ruVoice) utterance.voice = ruVoice;
-
-        let settled = false;
-        const finish = () => {
-          if (settled || epoch !== playbackEpochRef.current) return;
-          settled = true;
-          isSpeakingRef.current = false;
-          isSynthesizingRef.current = false;
-          setIsSpeaking(false);
-          setIsSynthesizing(false);
-          setActiveTtsEngine(null);
-          stopMeter();
-          onDone?.();
-        };
-
-        utterance.onstart = () => {
-          if (epoch !== playbackEpochRef.current) return;
-          isSynthesizingRef.current = false;
-          isSpeakingRef.current = true;
-          setIsSynthesizing(false);
-          setIsSpeaking(true);
-          setActiveTtsEngine('browser-ru');
-          startSpeakingPulse();
-        };
-        utterance.onend = finish;
-        utterance.onerror = finish;
-
-        window.speechSynthesis.speak(utterance);
-        // Safety watchdog: Chrome speechSynthesis occasionally drops onend — never hang 24/7 loop!
-        const maxMs = Math.max(3500, Math.min(28000, cleanText.length * 105));
-        window.setTimeout(() => {
-          if (!settled && epoch === playbackEpochRef.current && !window.speechSynthesis.speaking) {
-            finish();
-          }
-        }, maxMs);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    [startSpeakingPulse, stopMeter]
-  );
-
-  // Fallback #1: Direct plain <audio> WAV playback (never routed through suspended AudioContext!)
+  // Fallback #1: Direct plain <audio> WAV/MP3 neural playback (never routed through suspended AudioContext!)
   const speakWithUnaryWav = useCallback(
     async (cleanText: string, epoch: number, signal: AbortSignal, onDone?: () => void): Promise<boolean> => {
       const res = await fetch('/api/tts', {
@@ -706,21 +682,29 @@ export function useJarvisVoice({
       audio.onerror = () => {
         if (epoch !== playbackEpochRef.current) return;
         isSpeakingRef.current = false;
+        isSynthesizingRef.current = false;
         setIsSpeaking(false);
+        setIsSynthesizing(false);
+        setActiveTtsEngine(null);
         stopMeter();
-        void speakWithBrowserFallback(cleanText, epoch, onDone);
+        if (audioUrlRef.current) {
+          URL.revokeObjectURL(audioUrlRef.current);
+          audioUrlRef.current = null;
+        }
+        audioElRef.current = null;
+        onDone?.();
       };
 
       isSynthesizingRef.current = false;
       isSpeakingRef.current = true;
       setIsSynthesizing(false);
       setIsSpeaking(true);
-      setActiveTtsEngine('gemini-wav');
+      setActiveTtsEngine('neural-mp3');
       startSpeakingPulse();
       await audio.play();
       return true;
     },
-    [speakWithBrowserFallback, startSpeakingPulse, stopMeter, voice]
+    [startSpeakingPulse, stopMeter, voice]
   );
 
   // Primary: Ultra-fast streaming 24kHz PCM TTS (first sound in ~480ms!)
@@ -766,13 +750,13 @@ export function useJarvisVoice({
         }
       }
 
-      // Attempt fast progressive PCM stream (with tight 4.8s abort so voice never hangs!)
+      // Attempt fast neural stream (handles both 24kHz PCM from Gemini AND neural MP3 from Edge fallback!)
       if (ctx && gainNodeRef.current && ctx.state === 'running') {
         const streamTimeout = window.setTimeout(() => {
           if (!isSpeakingRef.current && epoch === playbackEpochRef.current) {
             controller.abort();
           }
-        }, 4800);
+        }, 7000);
         try {
           const res = await fetch('/api/tts/stream', {
             method: 'POST',
@@ -780,6 +764,36 @@ export function useJarvisVoice({
             body: JSON.stringify({ text: cleanText, voice }),
             signal: controller.signal,
           });
+
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+          if (res.ok && res.body && contentType.includes('audio/mpeg')) {
+            const arr = await res.arrayBuffer();
+            window.clearTimeout(streamTimeout);
+            if (epoch !== playbackEpochRef.current) return;
+            const decoded = await ctx.decodeAudioData(arr.slice(0));
+            const src = ctx.createBufferSource();
+            src.buffer = decoded;
+            src.connect(gainNodeRef.current);
+            activeSourcesRef.current.push(src);
+            isSynthesizingRef.current = false;
+            isSpeakingRef.current = true;
+            setIsSynthesizing(false);
+            setIsSpeaking(true);
+            setActiveTtsEngine('neural-stream');
+            startSpeakingPulse();
+            src.onended = () => {
+              if (epoch !== playbackEpochRef.current) return;
+              activeSourcesRef.current = [];
+              isSpeakingRef.current = false;
+              setIsSpeaking(false);
+              setActiveTtsEngine(null);
+              stopMeter();
+              onDone?.();
+            };
+            src.start(0);
+            return;
+          }
 
           if (res.ok && res.body) {
             const reader = res.body.getReader();
@@ -830,7 +844,7 @@ export function useJarvisVoice({
                 isSpeakingRef.current = true;
                 setIsSynthesizing(false);
                 setIsSpeaking(true);
-                setActiveTtsEngine('gemini-stream');
+                setActiveTtsEngine('neural-stream');
               }
             }
 
@@ -850,32 +864,17 @@ export function useJarvisVoice({
             }
           }
           window.clearTimeout(streamTimeout);
-        } catch (err) {
+        } catch {
           window.clearTimeout(streamTimeout);
-          // If aborted by user stop/new command (epoch changed), exit cleanly;
-          // if aborted by our 4.8s stall timeout (epoch unchanged), fall straight through to browser fallback!
           if (epoch !== playbackEpochRef.current) return;
-          if ((err as { name?: string })?.name === 'AbortError') {
-            const fbOk = speakWithBrowserFallback(cleanText, epoch, onDone);
-            if (!fbOk) {
-              isSynthesizingRef.current = false;
-              isSpeakingRef.current = false;
-              setIsSynthesizing(false);
-              setIsSpeaking(false);
-              setActiveTtsEngine(null);
-              stopMeter();
-              onDone?.();
-            }
-            return;
-          }
         }
       }
 
       if (epoch !== playbackEpochRef.current) return;
 
-      // Fallback #1: Unary WAV (only if streaming wasn't skipped due to timeout) with fast abort
+      // Single consistent neural fallback (/api/tts uses Gemini + Edge Neural Dmitry — NEVER robotic browser SAPI!)
       const wavController = new AbortController();
-      const wavTimer = window.setTimeout(() => wavController.abort(), 5200);
+      const wavTimer = window.setTimeout(() => wavController.abort(), 7500);
       try {
         const wavOk = await speakWithUnaryWav(cleanText, epoch, wavController.signal, onDone);
         window.clearTimeout(wavTimer);
@@ -885,22 +884,18 @@ export function useJarvisVoice({
         if (epoch !== playbackEpochRef.current) return;
       }
 
-      if (epoch !== playbackEpochRef.current) return;
-
-      // Fallback #2: Browser native Russian male voice (guarantees JARVIS speaks!)
-      const fbOk = speakWithBrowserFallback(cleanText, epoch, onDone);
-      if (!fbOk) {
-        isSynthesizingRef.current = false;
-        isSpeakingRef.current = false;
-        setIsSynthesizing(false);
-        setIsSpeaking(false);
-        setActiveTtsEngine(null);
-        stopMeter();
-        onErrorRef.current('Не удалось воспроизвести голос. Проверьте звук и разрешения браузера.');
-        onDone?.();
-      }
+      // If all neural TTS engines are momentarily offline, stay silent instead of switching to cheap robotic voice
+      // and keep the 24/7 loop alive!
+      isSynthesizingRef.current = false;
+      isSpeakingRef.current = false;
+      setIsSynthesizing(false);
+      setIsSpeaking(false);
+      setActiveTtsEngine(null);
+      stopMeter();
+      onErrorRef.current('Нейроголос временно недоступен. Попробуйте ещё раз через секунду.');
+      onDone?.();
     },
-    [clearRestartTimer, ensureAudioContext, interruptSpeech, speakWithBrowserFallback, speakWithUnaryWav, stopMeter, voice]
+    [clearRestartTimer, ensureAudioContext, interruptSpeech, speakWithUnaryWav, startSpeakingPulse, stopMeter, voice]
   );
 
   const testVoice = useCallback(() => {

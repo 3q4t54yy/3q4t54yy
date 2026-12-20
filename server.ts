@@ -6,6 +6,7 @@ import express from 'express';
 import { z } from 'zod';
 import {
   isRateLimitError,
+  prewarmEdgeTts,
   runJarvisChat,
   streamRussianSpeechPCM,
   synthesizeRussianSpeech,
@@ -77,7 +78,7 @@ async function startServer() {
       service: 'jarvis-server',
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       fastModel: 'gemini-3.5-flash-lite',
-      ttsModel: 'gemini-3.8-flash-lite-tts',
+      ttsModel: 'edge-neural-brian-ru',
       windowsExeBuildSupported: false,
       windowsBuildReason:
         'Сервер работает на Linux без компилятора Windows PE (Inno Setup / NSIS).',
@@ -160,10 +161,10 @@ async function startServer() {
 
     let sentAny = false;
     try {
-      await streamRussianSpeechPCM(parsed.data.text, parsed.data.voice, (chunk) => {
+      await streamRussianSpeechPCM(parsed.data.text, parsed.data.voice, (chunk, mimeType) => {
         if (res.writableEnded || chunk.byteLength === 0) return;
         if (!sentAny) {
-          res.setHeader('Content-Type', 'audio/l16; rate=24000; channels=1');
+          res.setHeader('Content-Type', mimeType);
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('X-Accel-Buffering', 'no');
           res.flushHeaders?.();
@@ -288,6 +289,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`JARVIS server running on http://0.0.0.0:${PORT}`);
+    prewarmEdgeTts();
   });
 }
 

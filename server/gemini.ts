@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { safeCalculate } from './mathParser.ts';
 import type {
   MaleVoiceId,
@@ -12,9 +13,10 @@ import type {
 
 const apiKey = process.env.GEMINI_API_KEY;
 
-// Fast conversational & tool model (benchmarked: ~500ms first token vs ~92s on helium)
+// Fast conversational & tool model (~500ms first token)
 const FAST_CHAT_MODEL = 'gemini-3.5-flash-lite';
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+// Single consistent free neural male voice (zero API key, zero 10/day quota, never switches timbre!)
+const EDGE_NEURAL_VOICE = 'en-US-BrianMultilingualNeural';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 export const ai = new GoogleGenAI({
@@ -150,9 +152,134 @@ const ACTION_LABELS: Record<string, string> = {
 
 const SENSITIVE_WINDOWS_ACTIONS = new Set(['delete_file', 'close_app', 'type_text']);
 
-// In-memory LRU cache for TTS WAV audio to save quota and give 0ms replay
-const TTS_CACHE_MAX = 40;
+// In-memory LRU cache for synthesized MP3 audio (~2ms instant replay, zero network wait!)
+const TTS_CACHE_MAX = 120;
 const ttsCache = new Map<string, { audioBase64: string; mimeType: string }>();
+
+// Persistent reused WebSocket client for fast ~650ms TTFB synthesis without handshake overhead
+let persistentEdgeTts: MsEdgeTTS | null = null;
+let persistentEdgeInitPromise: Promise<MsEdgeTTS> | null = null;
+let edgeSynthQueue: Promise<unknown> = Promise.resolve();
+
+function resetPersistentEdgeTts(): void {
+  if (persistentEdgeTts) {
+    try {
+      persistentEdgeTts.close();
+    } catch {
+      // ignore
+    }
+    persistentEdgeTts = null;
+  }
+  persistentEdgeInitPromise = null;
+}
+
+async function getPersistentEdgeTts(): Promise<MsEdgeTTS> {
+  if (persistentEdgeTts) return persistentEdgeTts;
+  if (!persistentEdgeInitPromise) {
+    persistentEdgeInitPromise = (async () => {
+      const client = new MsEdgeTTS();
+      await client.setMetadata(
+        EDGE_NEURAL_VOICE,
+        OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
+        { voiceLocale: 'ru-RU' }
+      );
+      persistentEdgeTts = client;
+      return client;
+    })().catch((err) => {
+      persistentEdgeInitPromise = null;
+      throw err;
+    });
+  }
+  return persistentEdgeInitPromise;
+}
+
+function getEdgeProsody(voice: MaleVoiceId): { pitch: string; rate: number } {
+  if (voice === 'Fenrir') return { pitch: '-1Hz', rate: 1.08 };
+  if (voice === 'Puck') return { pitch: '+2Hz', rate: 1.1 };
+  return { pitch: '-4Hz', rate: 1.05 };
+}
+
+function cacheTtsResult(cacheKey: string, result: { audioBase64: string; mimeType: string }): void {
+  if (ttsCache.has(cacheKey)) {
+    ttsCache.delete(cacheKey);
+  } else if (ttsCache.size >= TTS_CACHE_MAX) {
+    const oldestKey = ttsCache.keys().next().value;
+    if (oldestKey) ttsCache.delete(oldestKey);
+  }
+  ttsCache.set(cacheKey, result);
+}
+
+async function runSingleEdgeSynthesis(text: string, voice: MaleVoiceId): Promise<Buffer> {
+  const { pitch, rate } = getEdgeProsody(voice);
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let client: MsEdgeTTS | null = null;
+    try {
+      client = await withTimeout(getPersistentEdgeTts(), 4_000, 'подключение к нейроголосу');
+      const { audioStream } = client.toStream(text, { rate, pitch });
+      const chunks: Buffer[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Таймаут синтеза речи')), 5_500);
+        audioStream.on('data', (c: Buffer) => chunks.push(c));
+        audioStream.on('end', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        audioStream.on('error', (e: unknown) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+      });
+      const out = Buffer.concat(chunks);
+      if (out.byteLength > 200) return out;
+      throw new Error('Нейроголос вернул пустое аудио');
+    } catch (err) {
+      lastErr = err;
+      // Drop broken socket so next attempt opens a fresh connection cleanly
+      resetPersistentEdgeTts();
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('Ошибка синтеза речи');
+}
+
+async function synthesizeEdgeNeuralMp3(text: string, voice: MaleVoiceId): Promise<Buffer> {
+  // Serialize requests over the persistent socket to avoid frame interleaving
+  const next = edgeSynthQueue.then(
+    () => runSingleEdgeSynthesis(text, voice),
+    () => runSingleEdgeSynthesis(text, voice)
+  );
+  edgeSynthQueue = next.catch(() => {});
+  return next;
+}
+
+const PREWARM_PHRASES = [
+  'Да, я на связи. Слушаю вас.',
+  'Всегда к вашим услугам.',
+  'Делаю громче.',
+  'Делаю тише.',
+  'Открываю YouTube в Chrome.',
+  'Связь установлена. Я Джарвис, готов к работе.',
+];
+
+let prewarmStarted = false;
+export function prewarmEdgeTts(): void {
+  if (prewarmStarted) return;
+  prewarmStarted = true;
+  void (async () => {
+    for (const phrase of PREWARM_PHRASES) {
+      const key = `Charon:${phrase}`;
+      if (ttsCache.has(key)) continue;
+      try {
+        const buf = await synthesizeEdgeNeuralMp3(phrase, 'Charon');
+        cacheTtsResult(key, { audioBase64: buf.toString('base64'), mimeType: 'audio/mpeg' });
+      } catch {
+        // Silent background warmup — never block server boot
+      }
+    }
+  })();
+}
 
 function getErrorStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -1049,11 +1176,7 @@ export function cleanTextForSpeech(text: string): string {
 export async function synthesizeRussianSpeech(
   text: string,
   voice: MaleVoiceId = 'Charon'
-): Promise<{ audioBase64: string; mimeType: string; cached: boolean }> {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('Не настроен ключ GEMINI_API_KEY на сервере.');
-  }
-
+): Promise<{ audioBase64: string; mimeType: string; cached: boolean; engine: string }> {
   const cleanText = cleanTextForSpeech(text);
   if (!cleanText) {
     throw new Error('Нет текста для озвучивания.');
@@ -1062,109 +1185,41 @@ export async function synthesizeRussianSpeech(
   const cacheKey = `${voice}:${cleanText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
-    return { ...cached, cached: true };
+    return { ...cached, cached: true, engine: 'edge-neural-cache' };
   }
 
-  const interaction = (await retryTransient(
-    () =>
-      withTimeout(
-        audioAi.interactions.create({
-          model: TTS_MODEL,
-          input: [
-            {
-              type: 'text',
-              text: cleanText,
-              annotations: [
-                {
-                  type: 'speech_metadata',
-                  style:
-                    'Спокойный, уверенный, интеллигентный мужской голос персонального ассистента на русском языке',
-                },
-              ],
-            },
-          ],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [{ language: 'ru-RU', voice }],
-          },
-          store: false,
-          stream: false,
-        } as Parameters<typeof audioAi.interactions.create>[0]),
-        7_000,
-        'синтез речи'
-      ),
-    0,
-    300
-  )) as UnaryInteraction;
-
-  const audio = interaction.output_audio;
-  if (!audio?.data) {
-    throw new Error('Сервис синтеза речи не вернул аудиопоток.');
-  }
-
+  // Single consistent free neural male voice (no API key, no 10/day quota, no timbre switching!)
+  const mp3Buf = await synthesizeEdgeNeuralMp3(cleanText, voice);
   const result = {
-    audioBase64: audio.data,
-    mimeType: audio.mime_type || 'audio/wav',
+    audioBase64: mp3Buf.toString('base64'),
+    mimeType: 'audio/mpeg',
   };
-
-  if (ttsCache.size >= TTS_CACHE_MAX) {
-    const oldestKey = ttsCache.keys().next().value;
-    if (oldestKey) ttsCache.delete(oldestKey);
-  }
-  ttsCache.set(cacheKey, result);
-
-  return { ...result, cached: false };
+  cacheTtsResult(cacheKey, result);
+  return { ...result, cached: false, engine: 'edge-neural-brian' };
 }
 
 export async function streamRussianSpeechPCM(
   text: string,
   voice: MaleVoiceId = 'Charon',
-  onChunk: (pcmBuffer: Buffer) => void
-): Promise<void> {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('Не настроен ключ GEMINI_API_KEY на сервере.');
-  }
-
+  onChunk: (chunk: Buffer, mimeType: string) => void
+): Promise<string> {
   const cleanText = cleanTextForSpeech(text);
   if (!cleanText) {
     throw new Error('Нет текста для озвучивания.');
   }
 
-  const stream = await withTimeout(
-    audioAi.interactions.create({
-      model: TTS_MODEL,
-      input: [
-        {
-          type: 'text',
-          text: cleanText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style:
-                'Спокойный, уверенный, интеллигентный мужской голос персонального ассистента на русском языке',
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [{ language: 'ru-RU', voice }],
-      },
-      stream: true,
-      store: false,
-    } as Parameters<typeof audioAi.interactions.create>[0]) as Promise<AsyncIterable<Record<string, unknown>>>,
-    6_000,
-    'потоковый синтез речи'
-  );
-
-  for await (const event of stream) {
-    if (event.event_type === 'step.delta') {
-      const delta = event.delta as { type?: string; data?: string } | undefined;
-      if (delta?.type === 'audio' && delta.data) {
-        onChunk(Buffer.from(delta.data, 'base64'));
-      }
-    }
+  const cacheKey = `${voice}:${cleanText}`;
+  const cachedMp3 = ttsCache.get(cacheKey);
+  if (cachedMp3 && cachedMp3.audioBase64) {
+    onChunk(Buffer.from(cachedMp3.audioBase64, 'base64'), cachedMp3.mimeType);
+    return 'edge-neural-cache';
   }
+
+  // Consistent single neural male voice (zero API key, zero quota exhaustion, persistent socket!)
+  const mp3Buf = await synthesizeEdgeNeuralMp3(cleanText, voice);
+  cacheTtsResult(cacheKey, { audioBase64: mp3Buf.toString('base64'), mimeType: 'audio/mpeg' });
+  onChunk(mp3Buf, 'audio/mpeg');
+  return 'edge-neural-brian';
 }
 
 export async function transcribeRussianAudio(

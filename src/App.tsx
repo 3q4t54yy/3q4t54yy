@@ -922,7 +922,7 @@ export default function App() {
 
       <footer className="border-t border-slate-800/60 bg-[#07090D]">
         <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center lg:px-8">
-          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.2.0</p>
+          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.3.0</p>
           <div className="flex items-center gap-5">
             <button
               type="button"

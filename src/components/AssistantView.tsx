@@ -636,11 +636,9 @@ export function AssistantView({
                   <p className="mt-2 text-[11px] text-slate-500">
                     Активный движок речи:{' '}
                     <span className="text-slate-300">
-                      {activeTtsEngine === 'gemini-stream'
-                        ? 'Gemini Stream PCM'
-                        : activeTtsEngine === 'gemini-wav'
-                        ? 'Gemini WAV'
-                        : 'Голос системы (ru-RU)'}
+                      {activeTtsEngine === 'neural-stream'
+                        ? 'Neural Voice (ru-RU)'
+                        : 'Neural MP3 (ru-RU)'}
                     </span>
                   </p>
                 )}
