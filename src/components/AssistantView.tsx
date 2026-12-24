@@ -61,9 +61,16 @@ interface AssistantViewProps {
 }
 
 const VOICE_OPTIONS: Array<{ id: MaleVoiceId; title: string; detail: string }> = [
-  { id: 'Charon', title: 'Charon', detail: 'Спокойный глубокий мужской баритон' },
-  { id: 'Fenrir', title: 'Fenrir', detail: 'Уверенный собранный мужской голос' },
-  { id: 'Puck', title: 'Puck', detail: 'Лёгкий динамичный мужской тембр' },
+  { id: 'Charon', title: 'Charon', detail: 'Спокойный британский баритон (как J.A.R.V.I.S.)' },
+  { id: 'Fenrir', title: 'Fenrir', detail: 'Уверенный собранный командный тембр' },
+  { id: 'Puck', title: 'Puck', detail: 'Глубокий динамичный мужской голос' },
+];
+
+const QUICK_HUD_ACTIONS: Array<{ label: string; command: string }> = [
+  { label: 'Статус ПК', command: 'Проверь состояние компьютера' },
+  { label: 'Открыть YouTube', command: 'Открой YouTube' },
+  { label: 'Скриншот', command: 'Сделай скриншот' },
+  { label: 'Создать сайт', command: 'Сделай красивый современный веб-проект таймера и заметок в папке StarkTimer на рабочем столе и открой его' },
 ];
 
 function formatTime(iso: string): string {
@@ -100,7 +107,19 @@ export function AssistantView({
 }: AssistantViewProps) {
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [clockText, setClockText] = useState(() =>
+    new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  );
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClockText(
+        new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (sideTab === 'chat') {
@@ -132,47 +151,74 @@ export function AssistantView({
     .reverse()
     .find((m) => m.pendingConfirmation && m.pendingConfirmation.status === 'pending');
 
+  const isAmberStage = mode === 'thinking' || Boolean(latestPending?.pendingConfirmation);
+
   return (
-    <section className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-5 py-6 lg:flex-row lg:items-stretch lg:gap-8 lg:px-8 lg:py-8">
-      {/* Left focal stage: Pure Hands-Free Voice Orb */}
-      <div className="flex flex-1 flex-col items-center justify-between rounded-2xl border border-slate-800/70 bg-[#0A0E14] px-6 py-8 lg:min-h-[680px]">
-        <div className="flex w-full items-center justify-between text-xs text-slate-400">
-          <span>
-            Голос: <span className="text-slate-200">{settings.voice}</span>
-            <span className="mx-2 text-slate-700">·</span>
-            <span>Режим: </span>
-            <span className="text-slate-200">
-              {settings.continuousMode ? '24/7 без кликов' : 'По нажатию'}
+    <section className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-5 py-6 lg:flex-row lg:items-stretch lg:gap-7 lg:px-8 lg:py-7">
+      {/* Left focal stage: Stark Holographic Arc Reactor Console */}
+      <div
+        className={`hud-stage flex flex-1 flex-col items-center justify-between rounded-2xl px-6 py-7 transition-colors duration-300 lg:min-h-[700px] ${
+          isAmberStage ? 'hud-stage-amber' : ''
+        }`}
+      >
+        <span aria-hidden="true" className="hud-reticle hud-reticle-tl" />
+        <span aria-hidden="true" className="hud-reticle hud-reticle-tr" />
+        <span aria-hidden="true" className="hud-reticle hud-reticle-bl" />
+        <span aria-hidden="true" className="hud-reticle hud-reticle-br" />
+
+        {/* Real live HUD strip (only genuine telemetry, unboxed metadata) */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-sky-400/10 pb-3.5 text-xs text-slate-400">
+          <div className="flex items-center gap-2 font-mono tabular-nums">
+            <span className="text-sky-200">{clockText}</span>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <span>{settings.voice}</span>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <span>{settings.continuousMode ? '24/7' : 'По нажатию'}</span>
+          </div>
+          <div className="flex items-center gap-2 font-mono tabular-nums">
+            {bridgeHealth.connected && typeof bridgeHealth.cpuPercent === 'number' && (
+              <>
+                <span className="text-slate-300">CPU {bridgeHealth.cpuPercent}%</span>
+                <span aria-hidden="true" className="text-slate-700">·</span>
+                <span className="text-slate-300">ОЗУ {bridgeHealth.ramPercent ?? 0}%</span>
+                <span aria-hidden="true" className="text-slate-700">·</span>
+              </>
+            )}
+            <span className={bridgeHealth.connected ? 'text-sky-300' : 'text-slate-500'}>
+              {bridgeHealth.connected ? 'Мост Windows активен' : 'Мост не подключён'}
             </span>
-          </span>
-          <span className={bridgeHealth.connected ? 'font-medium text-sky-300' : 'text-slate-500'}>
-            {bridgeHealth.connected ? 'Мост Windows подключён' : 'Мост Windows не подключён'}
-          </span>
+          </div>
         </div>
 
-        <div className="my-6 flex flex-col items-center">
-          <JarvisOrb mode={mode} levelRef={levelRef} onClick={onOrbClick} size={320} />
+        <div className="my-4 flex flex-col items-center">
+          <JarvisOrb mode={mode} levelRef={levelRef} onClick={onOrbClick} size={360} />
 
-          <div className="mt-5 max-w-xl text-center">
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-100">{statusLabel}</h1>
-            <p className="mt-2 min-h-[28px] text-sm leading-relaxed text-slate-300">
+          <div className="mt-4 max-w-xl text-center">
+            <h1
+              className={`font-display text-3xl font-semibold tracking-wide text-balance ${
+                isAmberStage ? 'text-amber-300' : 'text-slate-100'
+              }`}
+            >
+              {statusLabel}
+            </h1>
+            <p className="mt-2.5 min-h-[28px] text-sm leading-relaxed text-slate-300">
               {interimText
                 ? `«${interimText}»`
                 : settings.micPrivacyLocked
-                ? 'Доступ к микрофону выключен. Включите его в разделе «Настройки».'
+                ? 'Доступ к микрофону закрыт. Разблокируйте его в разделе «Настройки».'
                 : mode === 'listening'
-                ? 'Говорите свободно — я не выключусь, пока не скажете «Джарвис, стоп».'
+                ? 'Говорите свободно, сэр — остановлюсь только по команде «Джарвис, стоп».'
                 : mode === 'speaking' && latestAssistantMsg?.text
-                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 180)
+                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
                 : latestAssistantMsg?.text && !latestAssistantMsg.error
-                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 180)
-                : 'Нажмите на сферу один раз — дальше общение идёт голосом 24/7 без мыши и клавиатуры.'}
+                ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
+                : 'Нажмите на реактор один раз — дальше я работаю в режиме 24/7 без мыши и клавиатуры.'}
             </p>
           </div>
 
           {/* Inline confirmation for sensitive Windows commands without opening chat */}
           {latestPending?.pendingConfirmation && (
-            <div className="mt-5 w-full max-w-md rounded-xl border border-amber-500/35 bg-amber-950/15 p-3.5 text-left">
+            <div className="mt-5 w-full max-w-md rounded-xl border border-amber-500/40 bg-amber-950/20 p-3.5 text-left">
               <div className="flex items-start gap-2.5">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                 <div className="min-w-0 flex-1">
@@ -274,21 +320,36 @@ export function AssistantView({
           </div>
         </div>
 
-        {/* Minimal voice hint footer (no chat clutter) */}
-        <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-4 text-xs text-slate-500">
-          <span>
-            Остановка голосом: <span className="text-slate-300">«Джарвис, стоп»</span> · «хватит» · «замолчи»
-          </span>
-          <span>
-            {recognitionEngine === 'web-speech'
-              ? 'Микрофон: браузер (ru-RU)'
-              : 'Микрофон: Gemini Transcribe'}
-          </span>
+        {/* One-tap real command strip + concise voice hint footer */}
+        <div className="w-full max-w-2xl space-y-3 border-t border-sky-400/10 pt-4">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {QUICK_HUD_ACTIONS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => onSendMessage(item.command)}
+                disabled={mode === 'thinking'}
+                className="h-8 rounded-md border border-sky-400/15 bg-[#0C1420] px-3 text-xs font-medium text-slate-300 transition-colors hover:border-sky-400/45 hover:text-sky-200 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              Стоп голосом: <span className="text-slate-300">«Джарвис, стоп»</span> · «хватит» · «замолчи»
+            </span>
+            <span>
+              {recognitionEngine === 'web-speech'
+                ? 'Микрофон: браузер (ru-RU)'
+                : 'Микрофон: Gemini Transcribe'}
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Right panel: Voices & 24/7 Controls / Windows Bridge / optional Log */}
-      <aside className="flex w-full flex-col rounded-2xl border border-slate-800/70 bg-[#0D1117] lg:w-[420px] lg:shrink-0">
+      <aside className="flex w-full flex-col rounded-2xl border border-sky-400/14 bg-[#0A1019]/92 lg:w-[410px] lg:shrink-0">
         {/* Segmented control tabs */}
         <div className="flex items-center justify-between border-b border-slate-800/70 px-4 py-3">
           <div className="flex items-center gap-1 rounded-lg bg-[#07090D] p-1">

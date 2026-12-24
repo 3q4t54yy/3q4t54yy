@@ -13,6 +13,7 @@ import type {
 } from './types/jarvis';
 import { useJarvisVoice } from './hooks/useJarvisVoice';
 import { dispatchWindowsAction, probeWindowsBridge, stopWindowsBridge } from './lib/bridgeClient';
+import { playActivateChime, playAlertChime, playCompleteChime, playStopChime } from './lib/starkSfx';
 import { AssistantView } from './components/AssistantView';
 import { DocumentsView } from './components/DocumentsView';
 import { FeaturesView } from './components/FeaturesView';
@@ -203,12 +204,12 @@ export default function App() {
       void handleCheckBridge();
     }
 
-    // Keep checking bridge health quietly in 24/7 mode when a token is configured
+    // Keep real Windows telemetry (CPU/RAM) fresh every 15s while paired
     const timer = window.setInterval(() => {
-      if (settingsRef.current.bridgeToken.trim() && !bridgeHealthRef.current.connected) {
+      if (settingsRef.current.bridgeToken.trim()) {
         void handleCheckBridge();
       }
-    }, 20000);
+    }, 15000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -249,6 +250,7 @@ export default function App() {
       inFlightRef.current = false;
       voice.stopListening();
       voice.interruptSpeech();
+      playStopChime(speakerMutedRef.current, settingsRef.current.volume);
       setIsThinking(false);
       setThinkingStatus(null);
       setErrorNotice(null);
@@ -482,6 +484,12 @@ export default function App() {
         setThinkingStatus(null);
         inFlightRef.current = false;
 
+        if (metaPayload?.pendingConfirmation) {
+          playAlertChime(speakerMutedRef.current, settingsRef.current.volume);
+        } else if (autoActions.length > 0 || createdDocs.length > 0) {
+          playCompleteChime(speakerMutedRef.current, settingsRef.current.volume);
+        }
+
         if (autoSpeakRef.current && !speakerMutedRef.current && finalReply) {
           await voice.speak(finalReply, () => {
             if (
@@ -562,12 +570,14 @@ export default function App() {
       voiceSessionRef.current = false;
       setVoiceSessionActive(false);
       voice.stopListening();
+      playStopChime(speakerMutedRef.current, settingsRef.current.volume);
       return;
     }
     if (!inFlightRef.current) {
       voicePausedRef.current = false;
       voiceSessionRef.current = true;
       setVoiceSessionActive(true);
+      playActivateChime(speakerMutedRef.current, settingsRef.current.volume);
       void voice.startListening();
     }
   }, [settings.continuousMode, settings.micPrivacyLocked, voice]);
@@ -727,15 +737,15 @@ export default function App() {
       case 'muted':
         return 'Микрофон заблокирован';
       case 'listening':
-        return settings.continuousMode ? 'Слушаю вас 24/7' : 'Слушаю вас…';
+        return settings.continuousMode ? 'Слушаю вас, сэр' : 'Слушаю команду…';
       case 'thinking':
-        return voice.isSynthesizing ? 'Включаю голос…' : thinkingStatus || 'Думаю над задачей…';
+        return voice.isSynthesizing ? 'Синтезирую ответ…' : thinkingStatus || 'Выполняю анализ…';
       case 'speaking':
-        return 'JARVIS говорит';
+        return 'JARVIS на связи';
       case 'error':
         return 'Требуется внимание';
       default:
-        return voiceSessionActive ? 'На связи (24/7)' : 'Нажмите, чтобы включить голос';
+        return voiceSessionActive ? 'Готов к работе, сэр' : 'Активировать реактор JARVIS';
     }
   }, [assistantMode, settings.continuousMode, thinkingStatus, voice.isSynthesizing, voiceSessionActive]);
 
@@ -747,8 +757,8 @@ export default function App() {
   ];
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#07090D] text-[#E6EDF5]">
-      <header className="sticky top-0 z-30 border-b border-slate-800/70 bg-[#07090D]/90 backdrop-blur-md">
+      <div className="flex min-h-screen flex-col text-[#E6EDF5]">
+      <header className="sticky top-0 z-30 border-b border-sky-400/12 bg-[#05080D]/88 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-5 lg:px-8">
           <button
             type="button"
@@ -756,7 +766,7 @@ export default function App() {
               setExited(false);
               setActiveTab('assistant');
             }}
-            className="text-lg font-semibold tracking-[0.14em] text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg font-semibold tracking-[0.26em] text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
             JARVIS
           </button>

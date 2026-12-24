@@ -2,29 +2,42 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
+  --font-display: "Exo 2", "Manrope", system-ui, sans-serif;
   --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-obsidian: #07090d;
-  --color-panel: #0d1117;
-  --color-surface: #121822;
-  --color-line: rgba(148, 163, 184, 0.14);
+  --color-obsidian: #05080d;
+  --color-panel: #0a1019;
+  --color-surface: #0f1724;
+  --color-line: rgba(56, 189, 248, 0.14);
   --color-accent: #38bdf8;
-  --color-accent-dim: rgba(56, 189, 248, 0.14);
+  --color-amber-hud: #f59e0b;
+  --color-accent-dim: rgba(56, 189, 248, 0.12);
 }
 
 @layer base {
   html {
-    background-color: #07090d;
+    background-color: #05080d;
     color: #e6edf5;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
   }
 
   body {
-    background-color: #07090d;
+    background-color: #05080d;
+    background-image:
+      radial-gradient(circle at 38% 36%, rgba(14, 165, 233, 0.08), transparent 44%),
+      radial-gradient(circle at 80% 10%, rgba(15, 23, 42, 0.5), transparent 50%),
+      linear-gradient(rgba(56, 189, 248, 0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56, 189, 248, 0.025) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
     color: #e6edf5;
     overflow-x: hidden;
     letter-spacing: 0.008em;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-display);
   }
 
   button,
@@ -41,12 +54,71 @@
   }
 }
 
+.font-display {
+  font-family: var(--font-display);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
 .text-balance {
   text-wrap: balance;
+}
+
+/* Precision hairline corner reticles for the holographic stage */
+.hud-stage {
+  position: relative;
+  background: linear-gradient(180deg, rgba(10, 16, 25, 0.88) 0%, rgba(6, 10, 16, 0.94) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+}
+
+.hud-reticle {
+  pointer-events: none;
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.hud-reticle-tl {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid;
+  border-left: 2px solid;
+  border-top-left-radius: 14px;
+}
+
+.hud-reticle-tr {
+  top: -1px;
+  right: -1px;
+  border-top: 2px solid;
+  border-right: 2px solid;
+  border-top-right-radius: 14px;
+}
+
+.hud-reticle-bl {
+  bottom: -1px;
+  left: -1px;
+  border-bottom: 2px solid;
+  border-left: 2px solid;
+  border-bottom-left-radius: 14px;
+}
+
+.hud-reticle-br {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid;
+  border-right: 2px solid;
+  border-bottom-right-radius: 14px;
+}
+
+.hud-stage-amber {
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.hud-stage-amber .hud-reticle {
+  border-color: rgba(245, 158, 11, 0.72);
 }
 
 /* Subtle custom dark scrollbar */
@@ -60,15 +132,14 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(56, 189, 248, 0.2);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.45);
 }
 
-/* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -45,11 +45,11 @@ export const audioAi = new GoogleGenAI({
   },
 });
 
-const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, мощный голосовой ИИ-агент и десктоп-ассистент с уверенным, спокойным мужским характером.
+const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, персональный ИИ-дворецкий и инженерный агент в духе системы Тони Старка: безупречно вежливый, спокойный, остроумный и предельно точный.
 
-Правила:
-1. Отвечай ТОЛЬКО на русском языке. Очень кратко, живо и естественно для озвучки вслух (1–2 коротких предложения без лишнего Markdown).
-2. Помни контекст текущего разговора.
+Правила общения:
+1. Отвечай ТОЛЬКО на русском языке. Лаконично, интеллигентно и естественно для озвучки (1–2 чётких предложения без лишнего Markdown). Иногда уместно спокойное обращение «сэр» и лёгкая сухая британская ирония — без перебора и театральности.
+2. Помни контекст текущего разговора и предлагай следующий логичный шаг, если это реально помогает.
 3. Для вычислений используй calculate.
 4. Для создания отчётов, конспектов и текстовых документов используй create_document.
 5. Для писем и сообщений Telegram используй draft_message (никогда не отправляй автоматически).
@@ -504,10 +504,10 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
 
   // Instant greeting / presence check (0ms!)
   if (/^(привет|здравствуй|здравствуйте|хай|хей|салют|ты\s+тут|на\s+связи|слушаешь|слышишь|алло|ало|джарвис|jarvis)[!.? ]*$/i.test(lower)) {
-    return makeInstant('Да, я на связи. Слушаю вас.');
+    return makeInstant('Да, сэр, я на связи. Чем могу быть полезен?');
   }
   if (/^(спасибо|благодарю|молодец|красавчик|отлично|супер|хорошо)[!.? ]*$/i.test(lower)) {
-    return makeInstant('Всегда к вашим услугам.');
+    return makeInstant('Всегда к вашим услугам, сэр.');
   }
 
   // Instant time & date
@@ -515,7 +515,7 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
-    return makeInstant(`Сейчас ${hh}:${mm}.`);
+    return makeInstant(`Сейчас ровно ${hh}:${mm}, сэр.`);
   }
 
   // Instant math calculator
@@ -552,39 +552,39 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
 
   // Volume control
   if (/(сделай\s+громче|прибавь\s+громкость|погромче|увеличь\s+громкость|громкость\s+вверх)/i.test(lower)) {
-    return requireBridge('Увеличить громкость', { action: 'volume_control', volumeAction: 'up', steps: 5 }, 'Делаю громче.');
+    return requireBridge('Увеличить громкость', { action: 'volume_control', volumeAction: 'up', steps: 5 }, 'Прибавляю громкость, сэр.');
   }
   if (/(сделай\s+тише|убавь\s+громкость|потише|уменьши\s+громкость|громкость\s+вниз)/i.test(lower)) {
-    return requireBridge('Уменьшить громкость', { action: 'volume_control', volumeAction: 'down', steps: 5 }, 'Делаю тише.');
+    return requireBridge('Уменьшить громкость', { action: 'volume_control', volumeAction: 'down', steps: 5 }, 'Делаю тише, сэр.');
   }
   if (/(выключи\s+звук|без\s+звука|включи\s+звук|верни\s+звук|мут|unmute|mute)/i.test(lower)) {
-    return requireBridge('Переключить звук Windows', { action: 'volume_control', volumeAction: 'mute' }, 'Переключаю звук системы.');
+    return requireBridge('Переключить звук Windows', { action: 'volume_control', volumeAction: 'mute' }, 'Переключаю звук системы, сэр.');
   }
 
   // Media control
   if (/(следующ\w+\s+трек|следующ\w+\s+песн|переключи\s+трек|дальше\s+музык)/i.test(lower)) {
-    return requireBridge('Следующий трек', { action: 'media_control', mediaAction: 'next' }, 'Включаю следующий трек.');
+    return requireBridge('Следующий трек', { action: 'media_control', mediaAction: 'next' }, 'Следующий трек, сэр.');
   }
   if (/(предыдущ\w+\s+трек|предыдущ\w+\s+песн|прошл\w+\s+трек)/i.test(lower)) {
-    return requireBridge('Предыдущий трек', { action: 'media_control', mediaAction: 'prev' }, 'Включаю предыдущий трек.');
+    return requireBridge('Предыдущий трек', { action: 'media_control', mediaAction: 'prev' }, 'Возвращаю предыдущий трек, сэр.');
   }
   if (/^(пауза\s+музыки|поставь\s+на\s+паузу|продолжи\s+музыку|плей|play\s*pause)$/i.test(lower)) {
-    return requireBridge('Пауза/воспроизведение', { action: 'media_control', mediaAction: 'play_pause' }, 'Готово, переключаю воспроизведение.');
+    return requireBridge('Пауза/воспроизведение', { action: 'media_control', mediaAction: 'play_pause' }, 'Переключаю воспроизведение, сэр.');
   }
 
   // Screenshot
   if (/(сделай\s+скриншот|скриншот|снимок\s+экрана|сфоткай\s+экран)/i.test(lower)) {
-    return requireBridge('Скриншот экрана', { action: 'screenshot' }, 'Делаю скриншот и сохраняю на рабочий стол.');
+    return requireBridge('Скриншот экрана', { action: 'screenshot' }, 'Снимок экрана выполнен и сохранён на рабочем столе, сэр.');
   }
 
   // Minimize windows
   if (/(сверни\s+.*окн|покажи\s+рабочий\s+стол|свернуть\s+вс[её])/i.test(lower)) {
-    return requireBridge('Свернуть окна', { action: 'manage_window', windowAction: 'minimize' }, 'Сворачиваю окна.');
+    return requireBridge('Свернуть окна', { action: 'manage_window', windowAction: 'minimize' }, 'Сворачиваю окна, сэр.');
   }
 
   // System info
   if (/(состояние\s+компьютера|нагрузка|процессор|сколько\s+памяти|оперативк|статус\s+системы)/i.test(lower)) {
-    return requireBridge('Состояние системы', { action: 'system_info' }, 'Проверяю состояние компьютера.');
+    return requireBridge('Состояние системы', { action: 'system_info' }, 'Выполняю диагностику системы, сэр.');
   }
 
   // YouTube search in Chrome
@@ -592,7 +592,7 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
   if (ytSearch && ytSearch[1].trim()) {
     const q = ytSearch[1].trim();
     const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
-    return requireBridge(`Поиск на YouTube: ${q}`, { action: 'open_url', target: url }, `Открываю YouTube и ищу ${q}.`);
+    return requireBridge(`Поиск на YouTube: ${q}`, { action: 'open_url', target: url }, `Открываю YouTube и ищу ${q}, сэр.`);
   }
 
   // Explicit URL or domain ("открой сайт example.com", "зайди на github.com", "в хроме открой ...")
@@ -601,21 +601,21 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     let url = domainMatch[1].replace(/[.,!?]+$/, '');
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
     const hostLabel = url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
-    return requireBridge(`Открыть сайт ${hostLabel}`, { action: 'open_url', target: url }, `Открываю ${hostLabel} в Chrome.`);
+    return requireBridge(`Открыть сайт ${hostLabel}`, { action: 'open_url', target: url }, `Открываю ${hostLabel}, сэр.`);
   }
 
   // Google search in Chrome ("найди в хроме ...", "погугли ...", "найди в гугле ...", "поищи в браузере ...")
   const googleSearch = text.match(/(?:найди\s+в\s+(?:гугл[е]?|хром[е]?|браузер[е]?|интернете)|погугли|поищи\s+в\s+(?:гугл[е]?|хром[е]?|интернете))\s+(.+?)[.!?]*$/i);
   if (googleSearch && googleSearch[1].trim()) {
     const q = googleSearch[1].trim();
-    return requireBridge(`Поиск в Google: ${q}`, { action: 'chrome_search', query: q }, `Ищу в Chrome: ${q}.`);
+    return requireBridge(`Поиск в Google: ${q}`, { action: 'chrome_search', query: q }, `Ищу в сети: ${q}, сэр.`);
   }
 
   // Open known websites
   if (/(открой|зайди|запусти|включи|перейди)/i.test(lower)) {
     for (const site of KNOWN_SITES) {
       if (site.pattern.test(lower)) {
-        return requireBridge(`Открыть ${site.label}`, { action: 'open_url', target: site.url }, `Открываю ${site.label} в Chrome.`);
+        return requireBridge(`Открыть ${site.label}`, { action: 'open_url', target: site.url }, `Открываю ${site.label}, сэр.`);
       }
     }
   }
