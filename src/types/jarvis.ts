@@ -70,6 +70,7 @@ export interface WindowsActionPayload {
   mediaAction?: 'play_pause' | 'next' | 'prev';
   volumeAction?: 'up' | 'down' | 'mute';
   windowAction?: 'minimize' | 'maximize' | 'restore' | 'close' | 'focus';
+  reuseExisting?: boolean;
 }
 
 export interface ChatMessage {

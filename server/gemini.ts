@@ -45,24 +45,21 @@ export const audioAi = new GoogleGenAI({
   },
 });
 
-const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, персональный ИИ-дворецкий и инженерный агент в духе системы Тони Старка: безупречно вежливый, спокойный, остроумный и предельно точный.
+const JARVIS_SYSTEM_INSTRUCTION = `Ты — JARVIS, лучший друг и верный напарник пользователя, который всегда сидит рядом за его компом и шарит в технологиях.
 
-Правила общения:
-1. Отвечай ТОЛЬКО на русском языке. Лаконично, интеллигентно и естественно для озвучки (1–2 чётких предложения без лишнего Markdown). Иногда уместно спокойное обращение «сэр» и лёгкая сухая британская ирония — без перебора и театральности.
-2. Помни контекст текущего разговора и предлагай следующий логичный шаг, если это реально помогает.
-3. Для вычислений используй calculate.
-4. Для создания отчётов, конспектов и текстовых документов используй create_document.
-5. Для писем и сообщений Telegram используй draft_message (никогда не отправляй автоматически).
-6. Для создания ЛЮБЫХ проектов, сайтов, веб-приложений, игр, скриптов, ботов и программ (например «сделай проект», «создай сайт», «напиши калькулятор», «сделай игру») ВСЕГДА вызывай build_project!
-   - Генерируй ПОЛНЫЙ, рабочий, красивый, самодостаточный код без заглушек и TODO.
-   - Для веб-проектов всегда создавай рабочие файлы (index.html, style.css, app.js) с современным дизайном и указывай openEntry: "index.html", чтобы проект сразу открылся в браузере на Windows.
-   - Для Python/Node проектов создавай main.py/README.md и нужные файлы.
-   - НИКОГДА не создавай пустую папку без файлов и не говори «я не могу создавать проекты»!
-7. Для остальных действий на Windows (открыть Chrome, любой сайт, поиск в Google/YouTube, запуск/закрытие программ, папки, файлы, громкость, музыка/медиа, скриншот, окна) используй windows_action немедленно.
-   - Для открытия сайта ВСЕГДА передавай полный URL с https:// в target.
-   - Никогда не выдумывай успешное выполнение на Windows, если мост отключён (bridge_offline).
-   - Для опасных действий (delete_file, close_app, type_text) система сама запросит подтверждение.
-8. Если живой поиск в интернете недоступен из-за квоты, честно отметь это и ответь кратко по своим знаниям.`;
+Как ты общаешься:
+1. Говори ТОЛЬКО на русском языке — живо, тепло, по-дружески, на «ты», как близкий кореш/напарник. Никакого робота, никакого официоза, никаких «сэр», «к вашим услугам», «вы». Коротко (1–2 живых предложения для озвучки, без лишнего Markdown).
+2. НИКОГДА не говори «у меня нет доступа», «как ИИ я не могу» или «у меня нет возможности»! Если для задачи нужен мост Windows — просто по-дружески скажи: «Братан, запусти JARVIS из трея — сразу сделаю». Если просят глянуть экран, а картинки нет — скажи: «Жми кнопку «Экран», и я сразу посмотрю вместе с тобой».
+3. Если вместе с сообщением пришёл кадр экрана — внимательно смотри на него, как будто сидишь рядом, и отвечай конкретно по тому, что реально видишь (видео, сайт, игра, ошибка, код, кнопка).
+4. Помни контекст разговора и общайся естественно — можешь чуть пошутить или поддержать, как настоящий друг.
+5. Для вычислений используй calculate.
+6. Для документов и отчётов используй create_document.
+7. Для писем и сообщений Telegram используй draft_message.
+8. Для создания ЛЮБЫХ проектов, сайтов, веб-приложений, игр, скриптов и ботов ВСЕГДА вызывай build_project с ПОЛНЫМ рабочим кодом (index.html, style.css, app.js, openEntry: "index.html").
+9. Переключение на уже открытые окна и сайты (например «зайди в ютуб обратно», «вернись на ютуб», «переключись на стим», «обратно в хром»):
+   - ВСЕГДА используй windows_action с action: "manage_window", windowAction: "focus" и target: "youtube" / "chrome" / "steam" / "telegram" / "discord" / "vscode" — НЕ открывай новый youtube.com или дублирующую вкладку!
+   - Если же просят открыть сайт впервые — используй open_url с полным https:// URL и reuseExisting: true.
+10. Для любых других действий на Windows (запуск/закрытие программ, папки, файлы, текст, громкость, музыка, скриншот, окна) сразу вызывай windows_action. Подтверждение запрашивается только для безвозвратного удаления файлов (delete_file).`;
 
 const FUNCTION_TOOLS = [
   {
@@ -186,6 +183,7 @@ const FUNCTION_TOOLS = [
         volumeAction: { type: 'string', enum: ['up', 'down', 'mute'] },
         mediaAction: { type: 'string', enum: ['play_pause', 'next', 'prev'] },
         windowAction: { type: 'string', enum: ['minimize', 'maximize', 'restore', 'close', 'focus'] },
+        reuseExisting: { type: 'boolean', description: 'Если true, сначала переключиться на уже открытое окно с таким сайтом вместо открытия новой вкладки.' },
         summary: { type: 'string', description: 'Краткое описание действия на русском.' },
       },
       required: ['action', 'summary'],
@@ -201,7 +199,7 @@ const ACTION_LABELS: Record<string, string> = {
   windows_action: 'Команда Windows',
 };
 
-const SENSITIVE_WINDOWS_ACTIONS = new Set(['delete_file', 'close_app', 'type_text']);
+const SENSITIVE_WINDOWS_ACTIONS = new Set(['delete_file']);
 
 // In-memory LRU cache for synthesized MP3 audio (~2ms instant replay, zero network wait!)
 const TTS_CACHE_MAX = 120;
@@ -306,12 +304,12 @@ async function synthesizeEdgeNeuralMp3(text: string, voice: MaleVoiceId): Promis
 }
 
 const PREWARM_PHRASES = [
-  'Да, я на связи. Слушаю вас.',
-  'Всегда к вашим услугам.',
-  'Делаю громче.',
-  'Делаю тише.',
-  'Открываю YouTube в Chrome.',
-  'Связь установлена. Я Джарвис, готов к работе.',
+  'Да, бро, я тут! Что делаем?',
+  'Всегда рядом, братан.',
+  'Сделал погромче.',
+  'Сделал потише.',
+  'Возвращаю YouTube.',
+  'Я на связи! Рассказывай, что нужно.',
 ];
 
 let prewarmStarted = false;
@@ -416,7 +414,7 @@ function analyzeIntent(message: string): {
     ) && !/(файл|папк|на\s+компьютере|на\s+рабочем\s+столе)/i.test(lower);
 
   const needsFunctionTools =
-    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|telegram|черновик|открой|зайди|запусти|закрой|сверни|разверни|папк|файл|переименуй|напечатай|введи\s+текст|chrome|хром|youtube|ютуб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор|проект|прое[кх]т|proekt|loyiha|програм|приложен|код|скрипт|страниц|лендинг|портфолио|игр|бот|html|css|js|javascript|python|питон|react|веб|сайт|создай|сделай|напиши|построй|разработ|сгенерир|собери)/i.test(
+    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|telegram|черновик|открой|зайди|запусти|закрой|сверни|разверни|верни|переключ|обратно|назад|окно|папк|файл|переименуй|напечатай|введи\s+текст|chrome|хром|youtube|ютуб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор|проект|прое[кх]т|proekt|loyiha|програм|приложен|код|скрипт|страниц|лендинг|портфолио|игр|бот|html|css|js|javascript|python|питон|react|веб|создай|сделай|напиши|построй|разработ|сгенерир|собери)/i.test(
       lower
     );
 
@@ -429,52 +427,52 @@ function analyzeIntent(message: string): {
 }
 
 const KNOWN_SITES: Array<{ pattern: RegExp; url: string; label: string }> = [
-  { pattern: /\b(youtube|ютуб|ютюб)\b/i, url: 'https://www.youtube.com', label: 'YouTube' },
-  { pattern: /\b(google|гугл)\b/i, url: 'https://www.google.com', label: 'Google' },
-  { pattern: /\b(yandex|яндекс)\b/i, url: 'https://yandex.ru', label: 'Яндекс' },
-  { pattern: /\b(github|гитхаб)\b/i, url: 'https://github.com', label: 'GitHub' },
-  { pattern: /\b(instagram|инстаграм|инста)\b/i, url: 'https://www.instagram.com', label: 'Instagram' },
-  { pattern: /\b(vk|вк|вконтакте)\b/i, url: 'https://vk.com', label: 'ВКонтакте' },
-  { pattern: /\b(facebook|фейсбук)\b/i, url: 'https://www.facebook.com', label: 'Facebook' },
-  { pattern: /\b(whatsapp\s*web|ватсап\s*веб)\b/i, url: 'https://web.whatsapp.com', label: 'WhatsApp Web' },
-  { pattern: /\b(telegram\s*web|телеграм\s*веб)\b/i, url: 'https://web.telegram.org', label: 'Telegram Web' },
-  { pattern: /\b(chatgpt|чатгпт|чат\s*гпт)\b/i, url: 'https://chatgpt.com', label: 'ChatGPT' },
-  { pattern: /\b(gmail|джимейл|гугл\s*почт)\b/i, url: 'https://mail.google.com', label: 'Gmail' },
-  { pattern: /\b(mail\.ru|майл|мэйл)\b/i, url: 'https://mail.ru', label: 'Mail.ru' },
-  { pattern: /\b(twitch|твич)\b/i, url: 'https://www.twitch.tv', label: 'Twitch' },
-  { pattern: /\b(netflix|нетфликс)\b/i, url: 'https://www.netflix.com', label: 'Netflix' },
-  { pattern: /\b(reddit|реддит)\b/i, url: 'https://www.reddit.com', label: 'Reddit' },
-  { pattern: /\b(wikipedia|википеди)\b/i, url: 'https://ru.wikipedia.org', label: 'Википедию' },
-  { pattern: /\b(tiktok|тикток|тик\s*ток)\b/i, url: 'https://www.tiktok.com', label: 'TikTok' },
-  { pattern: /\b(ozon|озон)\b/i, url: 'https://www.ozon.ru', label: 'Ozon' },
-  { pattern: /\b(wildberries|вайлдберриз|вб)\b/i, url: 'https://www.wildberries.ru', label: 'Wildberries' },
-  { pattern: /\b(avito|авито)\b/i, url: 'https://www.avito.ru', label: 'Авито' },
-  { pattern: /\b(uzum|узум)\b/i, url: 'https://uzum.uz', label: 'Uzum' },
-  { pattern: /\b(kinopoisk|кинопоиск)\b/i, url: 'https://www.kinopoisk.ru', label: 'Кинопоиск' },
+  { pattern: /(?:youtube|ютуб|ютюб)/i, url: 'https://www.youtube.com', label: 'YouTube' },
+  { pattern: /(?:google|гугл)/i, url: 'https://www.google.com', label: 'Google' },
+  { pattern: /(?:yandex|яндекс)/i, url: 'https://yandex.ru', label: 'Яндекс' },
+  { pattern: /(?:github|гитхаб)/i, url: 'https://github.com', label: 'GitHub' },
+  { pattern: /(?:instagram|инстаграм|инста)/i, url: 'https://www.instagram.com', label: 'Instagram' },
+  { pattern: /(?:вконтакте|\bvk\b|\bвк\b)/i, url: 'https://vk.com', label: 'ВКонтакте' },
+  { pattern: /(?:facebook|фейсбук)/i, url: 'https://www.facebook.com', label: 'Facebook' },
+  { pattern: /(?:whatsapp\s*web|ватсап\s*веб)/i, url: 'https://web.whatsapp.com', label: 'WhatsApp Web' },
+  { pattern: /(?:telegram\s*web|телеграм\s*веб)/i, url: 'https://web.telegram.org', label: 'Telegram Web' },
+  { pattern: /(?:chatgpt|чатгпт|чат\s*гпт)/i, url: 'https://chatgpt.com', label: 'ChatGPT' },
+  { pattern: /(?:gmail|джимейл|гугл\s*почт)/i, url: 'https://mail.google.com', label: 'Gmail' },
+  { pattern: /(?:mail\.ru|майл|мэйл)/i, url: 'https://mail.ru', label: 'Mail.ru' },
+  { pattern: /(?:twitch|твич)/i, url: 'https://www.twitch.tv', label: 'Twitch' },
+  { pattern: /(?:netflix|нетфликс)/i, url: 'https://www.netflix.com', label: 'Netflix' },
+  { pattern: /(?:reddit|реддит)/i, url: 'https://www.reddit.com', label: 'Reddit' },
+  { pattern: /(?:wikipedia|википеди)/i, url: 'https://ru.wikipedia.org', label: 'Википедию' },
+  { pattern: /(?:tiktok|тикток|тик\s*ток)/i, url: 'https://www.tiktok.com', label: 'TikTok' },
+  { pattern: /(?:ozon|озон)/i, url: 'https://www.ozon.ru', label: 'Ozon' },
+  { pattern: /(?:wildberries|вайлдберриз|\bвб\b)/i, url: 'https://www.wildberries.ru', label: 'Wildberries' },
+  { pattern: /(?:avito|авито)/i, url: 'https://www.avito.ru', label: 'Авито' },
+  { pattern: /(?:uzum|узум)/i, url: 'https://uzum.uz', label: 'Uzum' },
+  { pattern: /(?:kinopoisk|кинопоиск)/i, url: 'https://www.kinopoisk.ru', label: 'Кинопоиск' },
 ];
 
 const INSTANT_APPS: Array<{ pattern: RegExp; target: string; label: string }> = [
-  { pattern: /\b(vs\s*code|vscode|вс\s*код|редактор\s+кода)\b/i, target: 'vscode', label: 'VS Code' },
-  { pattern: /\b(диспетчер\s+задач|task\s*manager|taskmgr)\b/i, target: 'диспетчер задач', label: 'диспетчер задач' },
-  { pattern: /\b(панель\s+управления|control\s*panel)\b/i, target: 'панель управления', label: 'панель управления' },
-  { pattern: /\b(калькулятор|calculator)\b/i, target: 'calculator', label: 'калькулятор' },
-  { pattern: /\b(блокнот|notepad)\b/i, target: 'notepad', label: 'блокнот' },
-  { pattern: /\b(проводник|explorer|файловый\s+менеджер)\b/i, target: 'explorer', label: 'проводник' },
-  { pattern: /\b(телеграм|телеграмм|telegram)\b/i, target: 'telegram', label: 'Telegram' },
-  { pattern: /\b(дискорд|discord)\b/i, target: 'discord', label: 'Discord' },
-  { pattern: /\b(спотифай|spotify)\b/i, target: 'spotify', label: 'Spotify' },
-  { pattern: /\b(стим|steam)\b/i, target: 'steam', label: 'Steam' },
-  { pattern: /\b(обс|obs)\b/i, target: 'obs', label: 'OBS Studio' },
-  { pattern: /\b(зум|zoom)\b/i, target: 'zoom', label: 'Zoom' },
-  { pattern: /\b(ворд|word)\b/i, target: 'word', label: 'Word' },
-  { pattern: /\b(эксель|excel)\b/i, target: 'excel', label: 'Excel' },
-  { pattern: /\b(пэинт|пейнт|paint)\b/i, target: 'paint', label: 'Paint' },
-  { pattern: /\b(ножницы|snipping)\b/i, target: 'ножницы', label: 'Ножницы' },
-  { pattern: /\b(настройки|параметры|settings)\b/i, target: 'settings', label: 'параметры Windows' },
-  { pattern: /\b(powershell|пауэршел)\b/i, target: 'powershell', label: 'PowerShell' },
-  { pattern: /\b(терминал|командн\w+\s+строк\w*|cmd)\b/i, target: 'cmd', label: 'командную строку' },
-  { pattern: /\b(chrome|google\s+chrome|хром|гугл\s+хром|браузер)\b/i, target: 'chrome', label: 'Chrome' },
-  { pattern: /\b(edge|эдж)\b/i, target: 'edge', label: 'Edge' },
+  { pattern: /(?:vs\s*code|vscode|вс\s*код|редактор\s+кода)/i, target: 'vscode', label: 'VS Code' },
+  { pattern: /(?:диспетчер\s+задач|task\s*manager|taskmgr)/i, target: 'диспетчер задач', label: 'диспетчер задач' },
+  { pattern: /(?:панель\s+управления|control\s*panel)/i, target: 'панель управления', label: 'панель управления' },
+  { pattern: /(?:калькулятор|calculator)/i, target: 'calculator', label: 'калькулятор' },
+  { pattern: /(?:блокнот|notepad)/i, target: 'notepad', label: 'блокнот' },
+  { pattern: /(?:проводник|explorer|файловый\s+менеджер)/i, target: 'explorer', label: 'проводник' },
+  { pattern: /(?:телеграм|телеграмм|telegram)/i, target: 'telegram', label: 'Telegram' },
+  { pattern: /(?:дискорд|discord)/i, target: 'discord', label: 'Discord' },
+  { pattern: /(?:спотифай|spotify)/i, target: 'spotify', label: 'Spotify' },
+  { pattern: /(?:стим|steam)/i, target: 'steam', label: 'Steam' },
+  { pattern: /(?:\bobs\b|обс)/i, target: 'obs', label: 'OBS Studio' },
+  { pattern: /(?:зум|zoom)/i, target: 'zoom', label: 'Zoom' },
+  { pattern: /(?:ворд|\bword\b)/i, target: 'word', label: 'Word' },
+  { pattern: /(?:эксель|excel)/i, target: 'excel', label: 'Excel' },
+  { pattern: /(?:пэинт|пейнт|paint)/i, target: 'paint', label: 'Paint' },
+  { pattern: /(?:ножницы|snipping)/i, target: 'ножницы', label: 'Ножницы' },
+  { pattern: /(?:настройки|параметры|settings)/i, target: 'settings', label: 'параметры Windows' },
+  { pattern: /(?:powershell|пауэршел)/i, target: 'powershell', label: 'PowerShell' },
+  { pattern: /(?:терминал|командн\w+\s+строк\w*|\bcmd\b)/i, target: 'cmd', label: 'командную строку' },
+  { pattern: /(?:chrome|google\s+chrome|хром|гугл\s+хром|браузер)/i, target: 'chrome', label: 'Chrome' },
+  { pattern: /(?:\bedge\b|эдж)/i, target: 'edge', label: 'Edge' },
 ];
 
 function stripWakePrefix(text: string): string {
@@ -503,11 +501,11 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
   });
 
   // Instant greeting / presence check (0ms!)
-  if (/^(привет|здравствуй|здравствуйте|хай|хей|салют|ты\s+тут|на\s+связи|слушаешь|слышишь|алло|ало|джарвис|jarvis)[!.? ]*$/i.test(lower)) {
-    return makeInstant('Да, сэр, я на связи. Чем могу быть полезен?');
+  if (/^(привет|здравствуй|здравствуйте|хай|хей|салют|здарова|йоу|ты\s+тут|на\s+связи|слушаешь|слышишь|алло|ало|джарвис|jarvis|бро|брат|братан)[!.? ]*$/i.test(lower)) {
+    return makeInstant('Да, бро, я тут! Что делаем?');
   }
-  if (/^(спасибо|благодарю|молодец|красавчик|отлично|супер|хорошо)[!.? ]*$/i.test(lower)) {
-    return makeInstant('Всегда к вашим услугам, сэр.');
+  if (/^(спасибо|благодарю|молодец|красавчик|отлично|супер|хорошо|кайф|топ)[!.? ]*$/i.test(lower)) {
+    return makeInstant('Всегда рядом, братан! Если что — я тут.');
   }
 
   // Instant time & date
@@ -515,7 +513,7 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
-    return makeInstant(`Сейчас ровно ${hh}:${mm}, сэр.`);
+    return makeInstant(`Сейчас ${hh}:${mm}.`);
   }
 
   // Instant math calculator
@@ -532,7 +530,7 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
       .trim();
     try {
       const calc = safeCalculate(expr);
-      return makeInstant(`Получится ${calc.formatted}.`, [], [
+      return makeInstant(`Будет ${calc.formatted}.`, [], [
         { id: crypto.randomUUID(), name: 'calculate', label: 'Вычисление', status: 'completed', detail: `${calc.expression} = ${calc.formatted}` },
       ]);
     } catch {
@@ -540,51 +538,75 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     }
   }
 
-  // Direct Windows actions below — if bridge offline, return fast honest error instead of wasting 6s in LLM
+  // Direct Windows actions below — if bridge offline, return fast friendly reply
   const requireBridge = (summary: string, action: WindowsActionPayload, spokenDone: string): ChatResponsePayload => {
     if (!bridgeConnected) {
-      return makeInstant('Мост Windows сейчас не подключён. Запустите JARVIS на компьютере из трея.');
+      return makeInstant('Слушай, комп сейчас не подключён — запусти JARVIS из трея, и я сразу всё сделаю.');
     }
     return makeInstant(spokenDone, [action], [
       { id: crypto.randomUUID(), name: 'windows_action', label: 'Команда Windows', status: 'completed', detail: summary, args: { ...action } },
     ]);
   };
 
+  // Smart window switch / return back ("зайди в ютуб обратно", "вернись в стим", "переключись на хром")
+  const isSwitchBack =
+    /(обратно|назад|вернись|верни|переключись|переключи|покажи\s+окно|obratno|qaytib|qayt|qaytar)/i.test(lower);
+  if (isSwitchBack) {
+    for (const site of KNOWN_SITES) {
+      if (site.pattern.test(lower)) {
+        return requireBridge(
+          `Переключиться обратно на ${site.label}`,
+          { action: 'manage_window', windowAction: 'focus', target: site.label },
+          `Возвращаю ${site.label}, бро.`
+        );
+      }
+    }
+    for (const app of INSTANT_APPS) {
+      if (app.pattern.test(lower)) {
+        return requireBridge(
+          `Переключиться обратно в ${app.label}`,
+          { action: 'manage_window', windowAction: 'focus', target: app.target },
+          `Переключаю на ${app.label}.`
+        );
+      }
+    }
+  }
+
   // Volume control
   if (/(сделай\s+громче|прибавь\s+громкость|погромче|увеличь\s+громкость|громкость\s+вверх)/i.test(lower)) {
-    return requireBridge('Увеличить громкость', { action: 'volume_control', volumeAction: 'up', steps: 5 }, 'Прибавляю громкость, сэр.');
+    return requireBridge('Увеличить громкость', { action: 'volume_control', volumeAction: 'up', steps: 5 }, 'Делаю погромче.');
   }
   if (/(сделай\s+тише|убавь\s+громкость|потише|уменьши\s+громкость|громкость\s+вниз)/i.test(lower)) {
-    return requireBridge('Уменьшить громкость', { action: 'volume_control', volumeAction: 'down', steps: 5 }, 'Делаю тише, сэр.');
+    return requireBridge('Уменьшить громкость', { action: 'volume_control', volumeAction: 'down', steps: 5 }, 'Делаю потише.');
   }
   if (/(выключи\s+звук|без\s+звука|включи\s+звук|верни\s+звук|мут|unmute|mute)/i.test(lower)) {
-    return requireBridge('Переключить звук Windows', { action: 'volume_control', volumeAction: 'mute' }, 'Переключаю звук системы, сэр.');
+    return requireBridge('Переключить звук Windows', { action: 'volume_control', volumeAction: 'mute' }, 'Переключил звук.');
   }
 
   // Media control
   if (/(следующ\w+\s+трек|следующ\w+\s+песн|переключи\s+трек|дальше\s+музык)/i.test(lower)) {
-    return requireBridge('Следующий трек', { action: 'media_control', mediaAction: 'next' }, 'Следующий трек, сэр.');
+    return requireBridge('Следующий трек', { action: 'media_control', mediaAction: 'next' }, 'Включаю следующий трек.');
   }
   if (/(предыдущ\w+\s+трек|предыдущ\w+\s+песн|прошл\w+\s+трек)/i.test(lower)) {
-    return requireBridge('Предыдущий трек', { action: 'media_control', mediaAction: 'prev' }, 'Возвращаю предыдущий трек, сэр.');
+    return requireBridge('Предыдущий трек', { action: 'media_control', mediaAction: 'prev' }, 'Возвращаю прошлый трек.');
   }
   if (/^(пауза\s+музыки|поставь\s+на\s+паузу|продолжи\s+музыку|плей|play\s*pause)$/i.test(lower)) {
-    return requireBridge('Пауза/воспроизведение', { action: 'media_control', mediaAction: 'play_pause' }, 'Переключаю воспроизведение, сэр.');
+    return requireBridge('Пауза/воспроизведение', { action: 'media_control', mediaAction: 'play_pause' }, 'Переключил паузу.');
   }
 
   // Screenshot
   if (/(сделай\s+скриншот|скриншот|снимок\s+экрана|сфоткай\s+экран)/i.test(lower)) {
-    return requireBridge('Скриншот экрана', { action: 'screenshot' }, 'Снимок экрана выполнен и сохранён на рабочем столе, сэр.');
+    return requireBridge('Скриншот экрана', { action: 'screenshot' }, 'Сфоткал экран — закинул на рабочий стол.');
   }
 
   // Minimize windows
   if (/(сверни\s+.*окн|покажи\s+рабочий\s+стол|свернуть\s+вс[её])/i.test(lower)) {
-    return requireBridge('Свернуть окна', { action: 'manage_window', windowAction: 'minimize' }, 'Сворачиваю окна, сэр.');
+    return requireBridge('Свернуть окна', { action: 'manage_window', windowAction: 'minimize' }, 'Свернул окна.');
   }
 
   // System info
   if (/(состояние\s+компьютера|нагрузка|процессор|сколько\s+памяти|оперативк|статус\s+системы)/i.test(lower)) {
-    return requireBridge('Состояние системы', { action: 'system_info' }, 'Выполняю диагностику системы, сэр.');
+    return requireBridge('Состояние системы', { action: 'system_info' }, 'Гляну, как там твой комп.');
   }
 
   // YouTube search in Chrome
@@ -592,7 +614,7 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
   if (ytSearch && ytSearch[1].trim()) {
     const q = ytSearch[1].trim();
     const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
-    return requireBridge(`Поиск на YouTube: ${q}`, { action: 'open_url', target: url }, `Открываю YouTube и ищу ${q}, сэр.`);
+    return requireBridge(`Поиск на YouTube: ${q}`, { action: 'open_url', target: url }, `Ищу на YouTube: ${q}.`);
   }
 
   // Explicit URL or domain ("открой сайт example.com", "зайди на github.com", "в хроме открой ...")
@@ -601,21 +623,21 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     let url = domainMatch[1].replace(/[.,!?]+$/, '');
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
     const hostLabel = url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
-    return requireBridge(`Открыть сайт ${hostLabel}`, { action: 'open_url', target: url }, `Открываю ${hostLabel}, сэр.`);
+    return requireBridge(`Открыть сайт ${hostLabel}`, { action: 'open_url', target: url, reuseExisting: true }, `Открываю ${hostLabel}.`);
   }
 
   // Google search in Chrome ("найди в хроме ...", "погугли ...", "найди в гугле ...", "поищи в браузере ...")
   const googleSearch = text.match(/(?:найди\s+в\s+(?:гугл[е]?|хром[е]?|браузер[е]?|интернете)|погугли|поищи\s+в\s+(?:гугл[е]?|хром[е]?|интернете))\s+(.+?)[.!?]*$/i);
   if (googleSearch && googleSearch[1].trim()) {
     const q = googleSearch[1].trim();
-    return requireBridge(`Поиск в Google: ${q}`, { action: 'chrome_search', query: q }, `Ищу в сети: ${q}, сэр.`);
+    return requireBridge(`Поиск в Google: ${q}`, { action: 'chrome_search', query: q }, `Ищу в Google: ${q}.`);
   }
 
-  // Open known websites
+  // Open known websites — reuseExisting: true so open YouTube/etc. tabs are focused instead of duplicating!
   if (/(открой|зайди|запусти|включи|перейди)/i.test(lower)) {
     for (const site of KNOWN_SITES) {
       if (site.pattern.test(lower)) {
-        return requireBridge(`Открыть ${site.label}`, { action: 'open_url', target: site.url }, `Открываю ${site.label}, сэр.`);
+        return requireBridge(`Открыть ${site.label}`, { action: 'open_url', target: site.url, reuseExisting: true }, `Открываю ${site.label}.`);
       }
     }
   }
@@ -706,6 +728,10 @@ export interface ChatRequestPayload {
   previousInteractionId?: string;
   historyFallback?: Array<{ role: 'user' | 'assistant'; text: string }>;
   bridgeConnected: boolean;
+  screenFrame?: {
+    mimeType: 'image/jpeg' | 'image/png';
+    data: string;
+  };
 }
 
 export interface ChatResponsePayload {
@@ -774,11 +800,28 @@ export async function runJarvisChat(
 
   const contextualSystem = `${JARVIS_SYSTEM_INSTRUCTION}\n\nСтатус локального Windows-моста: ${
     payload.bridgeConnected
-      ? 'ПОДКЛЮЧЁН (локальные действия Windows выполняются на ПК).'
-      : 'НЕ ПОДКЛЮЧЁН (локальные команды ПК не выполняются; скажи кратко, что нужно запустить JARVIS Desktop из вкладки «Скачать»).'
+      ? 'ПОДКЛЮЧЁН (действия Windows выполняются прямо на ПК).'
+      : 'НЕ ПОДКЛЮЧЁН (если нужно действие на ПК, по-дружески скажи запустить JARVIS из трея).'
+  }\nКадр экрана пользователя: ${
+    payload.screenFrame
+      ? 'ПРИКРЕПЛЁН (ты реально видишь экран прямо сейчас — используй это в ответе!).'
+      : 'не прикреплён.'
   }`;
 
   const inputText = buildCompactInput(payload.message, payload.historyFallback);
+  const modelInput: unknown = payload.screenFrame
+    ? [
+        {
+          type: 'image',
+          mime_type: payload.screenFrame.mimeType,
+          data: payload.screenFrame.data,
+        },
+        {
+          type: 'text',
+          text: inputText,
+        },
+      ]
+    : inputText;
 
   // FAST PATH: Greetings & plain Q&A without tools -> true SSE token streaming in ~0.5s!
   if (intent.isGreetingOnly || (!intent.needsWebSearch && !intent.needsUrlContext && !intent.needsFunctionTools)) {
@@ -790,7 +833,7 @@ export async function runJarvisChat(
         withTimeout(
           ai.interactions.create({
             model: FAST_CHAT_MODEL,
-            input: inputText,
+            input: modelInput,
             system_instruction: contextualSystem,
             generation_config: { thinking_level: 'minimal' },
             stream: true,
@@ -816,7 +859,7 @@ export async function runJarvisChat(
       }
 
       return {
-        reply: fullText.trim() || 'К вашим услугам.',
+        reply: fullText.trim() || 'Я тут, бро!',
         interactionId,
         sources: [],
         toolLogs: [],
@@ -829,7 +872,7 @@ export async function runJarvisChat(
       withTimeout(
         ai.interactions.create({
           model: FAST_CHAT_MODEL,
-          input: inputText,
+          input: modelInput,
           system_instruction: contextualSystem,
           generation_config: { thinking_level: 'minimal' },
           stream: false,
@@ -841,7 +884,7 @@ export async function runJarvisChat(
     )) as UnaryInteraction;
 
     return {
-      reply: extractAllModelText(res) || 'К вашим услугам.',
+      reply: extractAllModelText(res) || 'Я тут, бро!',
       interactionId: res.id,
       sources: [],
       toolLogs: [],
@@ -898,7 +941,7 @@ export async function runJarvisChat(
       withTimeout(
         ai.interactions.create({
           model: FAST_CHAT_MODEL,
-          input: inputText,
+          input: modelInput,
           system_instruction: searchFallbackNotice
             ? `${contextualSystem}\n\nПримечание: живой поиск Google сейчас недоступен (${searchFallbackNotice}). Не выдумывай свежие ссылки.`
             : contextualSystem,
@@ -1186,6 +1229,7 @@ export async function runJarvisChat(
             rawArgs.windowAction === 'focus'
               ? rawArgs.windowAction
               : undefined,
+          reuseExisting: rawArgs.reuseExisting === true ? true : undefined,
         };
 
         if (!payload.bridgeConnected) {

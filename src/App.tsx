@@ -12,7 +12,13 @@ import type {
   WindowsActionPayload,
 } from './types/jarvis';
 import { useJarvisVoice } from './hooks/useJarvisVoice';
-import { dispatchWindowsAction, probeWindowsBridge, stopWindowsBridge } from './lib/bridgeClient';
+import { useScreenVision } from './hooks/useScreenVision';
+import {
+  dispatchWindowsAction,
+  fetchWindowsScreenFrame,
+  probeWindowsBridge,
+  stopWindowsBridge,
+} from './lib/bridgeClient';
 import { playActivateChime, playAlertChime, playCompleteChime, playStopChime } from './lib/starkSfx';
 import { AssistantView } from './components/AssistantView';
 import { DocumentsView } from './components/DocumentsView';
@@ -238,6 +244,17 @@ export default function App() {
     onVoiceError: handleVoiceError,
   });
 
+  const screenVision = useScreenVision();
+  const screenVisionRef = useRef(screenVision);
+  screenVisionRef.current = screenVision;
+
+  useEffect(() => {
+    if (screenVision.error) {
+      setErrorNotice(screenVision.error);
+      screenVision.clearError();
+    }
+  }, [screenVision]);
+
   const executeStopVoice = useCallback(
     (spokenText?: string) => {
       voicePausedRef.current = true;
@@ -337,6 +354,23 @@ export default function App() {
           .slice(-6)
           .map((m) => ({ role: m.role, text: m.text }));
 
+        const bridgePaired =
+          bridgeHealthRef.current.connected || Boolean(settingsRef.current.bridgeToken.trim());
+
+        let screenFrame = screenVisionRef.current.captureFrame();
+        if (
+          !screenFrame &&
+          bridgePaired &&
+          /(экран|видишь|посмотри|глянь|тут|здесь|что\s+это|что\s+открыто|что\s+за\s+видео|куда\s+нажать|ошибк|прочитай|ekran|korsang|ko'?r)/i.test(
+            text
+          )
+        ) {
+          screenFrame = await fetchWindowsScreenFrame(
+            settingsRef.current.bridgeUrl,
+            settingsRef.current.bridgeToken
+          );
+        }
+
         const fetchChatStream = () =>
           fetch('/api/chat/stream', {
             method: 'POST',
@@ -345,7 +379,8 @@ export default function App() {
               message: text,
               previousInteractionId: prevIdRef.current,
               historyFallback,
-              bridgeConnected: bridgeHealthRef.current.connected || Boolean(settingsRef.current.bridgeToken.trim()),
+              bridgeConnected: bridgePaired,
+              screenFrame: screenFrame || undefined,
             }),
             signal: controller.signal,
           });
@@ -735,17 +770,17 @@ export default function App() {
   const statusLabel = useMemo(() => {
     switch (assistantMode) {
       case 'muted':
-        return 'Микрофон заблокирован';
+        return 'Микрофон закрыт';
       case 'listening':
-        return settings.continuousMode ? 'Слушаю вас, сэр' : 'Слушаю команду…';
+        return settings.continuousMode ? 'Слушаю тебя, бро' : 'Слушаю…';
       case 'thinking':
-        return voice.isSynthesizing ? 'Синтезирую ответ…' : thinkingStatus || 'Выполняю анализ…';
+        return voice.isSynthesizing ? 'Озвучиваю…' : thinkingStatus || 'Секунду, думаю…';
       case 'speaking':
-        return 'JARVIS на связи';
+        return 'JARVIS говорит';
       case 'error':
-        return 'Требуется внимание';
+        return 'Нужна минутка внимания';
       default:
-        return voiceSessionActive ? 'Готов к работе, сэр' : 'Активировать реактор JARVIS';
+        return voiceSessionActive ? 'Я на связи, говори' : 'Включи JARVIS';
     }
   }, [assistantMode, settings.continuousMode, thinkingStatus, voice.isSynthesizing, voiceSessionActive]);
 
@@ -904,6 +939,15 @@ export default function App() {
             onExitAssistant={() => void handleExitAssistant()}
             onNavigateToDownload={() => setActiveTab('download')}
             onNavigateToDocuments={() => setActiveTab('documents')}
+            isScreenSharing={screenVision.isSharing}
+            onToggleScreenSharing={() => {
+              if (screenVision.isSharing) {
+                screenVision.stopSharing();
+              } else {
+                void screenVision.startSharing();
+              }
+            }}
+            onAttachScreenVideo={screenVision.attachPreviewElement}
           />
         ) : activeTab === 'documents' ? (
           <DocumentsView
@@ -955,7 +999,7 @@ export default function App() {
 
       <footer className="border-t border-slate-800/60 bg-[#07090D]">
         <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center lg:px-8">
-          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.3.0</p>
+          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.4.0</p>
           <div className="flex items-center gap-5">
             <button
               type="button"

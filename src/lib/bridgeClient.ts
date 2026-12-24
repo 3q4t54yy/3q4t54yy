@@ -114,6 +114,36 @@ export async function dispatchWindowsAction(
   };
 }
 
+export async function fetchWindowsScreenFrame(
+  bridgeUrl: string,
+  bridgeToken: string
+): Promise<{ mimeType: 'image/jpeg'; data: string } | null> {
+  const base = cleanBaseUrl(bridgeUrl);
+  if (!bridgeToken.trim()) return null;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${base}/screen`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${bridgeToken.trim()}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; imageBase64?: string; mimeType?: string };
+    if (data?.ok && typeof data.imageBase64 === 'string' && data.imageBase64.length > 100) {
+      return { mimeType: 'image/jpeg', data: data.imageBase64 };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function stopWindowsBridge(
   bridgeUrl: string,
   bridgeToken: string
@@ -131,3 +161,4 @@ export async function stopWindowsBridge(
     return false;
   }
 }
+

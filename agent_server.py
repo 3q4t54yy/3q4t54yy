@@ -13,7 +13,9 @@ JARVIS Standalone Windows Voice Assistant & Local Automation Bridge (127.0.0.1:4
 from __future__ import annotations
 
 import ast
+import base64
 import datetime
+import io
 import json
 import operator
 import os
@@ -42,7 +44,7 @@ try:
 except ImportError:
     pyautogui = None
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://jarvis-6707.ai.studio"
@@ -137,6 +139,19 @@ ALLOWED_APPS: dict[str, list[str]] = {
     "powershell": ["powershell.exe"],
     "cmd": ["cmd.exe"],
     "терминал": ["wt.exe", "cmd.exe"],
+    "epic": ["EpicGamesLauncher.exe"],
+    "epic games": ["EpicGamesLauncher.exe"],
+    "эпик": ["EpicGamesLauncher.exe"],
+    "notion": ["Notion.exe"],
+    "ноушн": ["Notion.exe"],
+    "figma": ["Figma.exe"],
+    "фигма": ["Figma.exe"],
+    "capcut": ["CapCut.exe"],
+    "капкат": ["CapCut.exe"],
+    "audacity": ["Audacity.exe"],
+    "qbittorrent": ["qbittorrent.exe"],
+    "winrar": ["WinRAR.exe"],
+    "anydesk": ["AnyDesk.exe"],
 }
 
 PROCESS_KILL_MAP: dict[str, str] = {
@@ -162,6 +177,9 @@ PROCESS_KILL_MAP: dict[str, str] = {
     "vs code": "Code.exe",
     "word": "WINWORD.EXE",
     "excel": "EXCEL.EXE",
+    "obs": "obs64.exe",
+    "vlc": "vlc.exe",
+    "epic": "EpicGamesLauncher.exe",
 }
 
 SHUTDOWN_CALLBACK = None
@@ -350,14 +368,182 @@ def find_executable(names: list[str]) -> str | None:
     return None
 
 
+WINDOW_FOCUS_ALIASES: dict[str, tuple[list[str], list[str]]] = {
+    "youtube": (["youtube", "ютуб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
+    "ютуб": (["youtube", "ютуб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
+    "chrome": (["google chrome", "chrome"], ["chrome.exe"]),
+    "google chrome": (["google chrome", "chrome"], ["chrome.exe"]),
+    "хром": (["google chrome", "chrome"], ["chrome.exe"]),
+    "браузер": (["chrome", "edge", "firefox", "brave", "opera"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "edge": (["microsoft edge", "edge"], ["msedge.exe"]),
+    "steam": (["steam"], ["steam.exe", "steamwebhelper.exe"]),
+    "стим": (["steam"], ["steam.exe", "steamwebhelper.exe"]),
+    "telegram": (["telegram"], ["telegram.exe"]),
+    "телеграм": (["telegram"], ["telegram.exe"]),
+    "discord": (["discord"], ["discord.exe"]),
+    "дискорд": (["discord"], ["discord.exe"]),
+    "spotify": (["spotify"], ["spotify.exe"]),
+    "спотифай": (["spotify"], ["spotify.exe"]),
+    "vscode": (["visual studio code"], ["code.exe"]),
+    "vs code": (["visual studio code"], ["code.exe"]),
+    "вс код": (["visual studio code"], ["code.exe"]),
+    "notepad": (["блокнот", "notepad"], ["notepad.exe"]),
+    "блокнот": (["блокнот", "notepad"], ["notepad.exe"]),
+    "explorer": (["проводник", "file explorer"], ["explorer.exe"]),
+    "проводник": (["проводник", "file explorer"], ["explorer.exe"]),
+    "twitch": (["twitch"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "твич": (["twitch"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "github": (["github"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "гитхаб": (["github"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "вконтакте": (["вконтакте", "vk.com", "vk "], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "chatgpt": (["chatgpt"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "gmail": (["gmail"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "reddit": (["reddit"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "кинопоиск": (["кинопоиск", "kinopoisk"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+}
+
+SITE_TITLE_KEYWORDS = {
+    "youtube.com": "youtube",
+    "twitch.tv": "twitch",
+    "github.com": "github",
+    "vk.com": "вконтакте",
+    "chatgpt.com": "chatgpt",
+    "mail.google.com": "gmail",
+    "reddit.com": "reddit",
+    "kinopoisk.ru": "кинопоиск",
+    "web.telegram.org": "telegram",
+    "web.whatsapp.com": "whatsapp",
+}
+
+
+def _bring_hwnd_to_front(hwnd: int) -> None:
+    import ctypes
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    SW_RESTORE = 9
+    SW_SHOW = 5
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    else:
+        user32.ShowWindow(hwnd, SW_SHOW)
+    try:
+        # Pressing and releasing Alt satisfies Windows foreground-lock heuristics cleanly
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.SetForegroundWindow(hwnd)
+        user32.keybd_event(0x12, 0, 0x0002, 0)
+    except Exception:
+        user32.SetForegroundWindow(hwnd)
+
+
+def _list_visible_windows() -> list[tuple[int, str, str]]:
+    """Returns list of (hwnd, title_lower, proc_name_lower) for real visible Windows apps."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    results: list[tuple[int, str, str]] = []
+    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(hwnd, _lparam):
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value.strip()
+            if not title:
+                return True
+            title_lower = title.lower()
+            # Never steal focus back to our own JARVIS window when switching to browser/sites
+            if "jarvis assistant" in title_lower or title_lower == "jarvis":
+                return True
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc_name = ""
+            if psutil and pid.value:
+                try:
+                    proc_name = (psutil.Process(pid.value).name() or "").lower()
+                except Exception:
+                    proc_name = ""
+            results.append((int(hwnd), title_lower, proc_name))
+        except Exception:
+            pass
+        return True
+
+    user32.EnumWindows(EnumProc(_cb), 0)
+    return results
+
+
+def focus_window(query: str, allow_browser_fallback: bool = True) -> dict[str, Any]:
+    if sys.platform != "win32":
+        return {"ok": False, "message": "Переключение окон доступно только в Windows."}
+    raw = (query or "").strip()
+    key = raw.lower()
+    if not key:
+        return {"ok": False, "message": "Не указано окно для переключения."}
+
+    title_keys, proc_keys = WINDOW_FOCUS_ALIASES.get(key, ([key], [f"{key}.exe"]))
+    windows = _list_visible_windows()
+
+    # Pass 1: exact window title match (e.g. "YouTube" inside an already-open Chrome window!)
+    for hwnd, title_lower, proc_name in windows:
+        if any(tk in title_lower for tk in title_keys):
+            _bring_hwnd_to_front(hwnd)
+            return {"ok": True, "matched": "title", "message": f"Переключил на {raw}!"}
+
+    # Pass 2: matching process name (e.g. steam.exe, telegram.exe, discord.exe)
+    for hwnd, title_lower, proc_name in windows:
+        if proc_name and any(pk == proc_name for pk in proc_keys):
+            # If user asked for a specific site (like YouTube) and only generic browser matched, still bring browser up
+            if allow_browser_fallback or proc_name not in ("chrome.exe", "msedge.exe", "firefox.exe"):
+                _bring_hwnd_to_front(hwnd)
+                return {"ok": True, "matched": "process", "message": f"Вернул окно {raw}!"}
+
+    return {"ok": False, "message": f"Окно «{raw}» сейчас не открыто."}
+
+
+def capture_screen_frame(max_width: int = 1280, quality: int = 70) -> dict[str, Any]:
+    try:
+        from PIL import Image, ImageGrab
+
+        img = ImageGrab.grab()
+        if img.width > max_width:
+            ratio = max_width / float(img.width)
+            new_size = (max_width, max(1, int(round(img.height * ratio))))
+            img = img.resize(new_size, Image.Resampling.LANCZOS)
+        rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return {
+            "ok": True,
+            "mimeType": "image/jpeg",
+            "imageBase64": b64,
+            "width": rgb.width,
+            "height": rgb.height,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def launch_app(target: str) -> dict[str, Any]:
     key = (target or "").strip().lower()
+    # If app is already open, just focus it cleanly instead of opening duplicates!
+    if sys.platform == "win32" and key in WINDOW_FOCUS_ALIASES:
+        focused = focus_window(key, allow_browser_fallback=False)
+        if focused.get("ok"):
+            return {"ok": True, "message": f"Вернул {target} — оно уже было открыто."}
+
     candidates = ALLOWED_APPS.get(key)
     if not candidates:
-        raise ValueError(f"Приложение «{target}» не входит в безопасный список запуска.")
+        raise ValueError(f"Приложение «{target}» не найдено в списке запуска.")
     exe = find_executable(candidates)
     if not exe:
-        return {"ok": False, "message": f"Приложение «{target}» не найдено на этом компьютере."}
+        return {"ok": False, "message": f"Приложение «{target}» не найдено на этом компе."}
     if exe.endswith(":"):
         os.startfile(exe)  # type: ignore[attr-defined]
     else:
@@ -371,7 +557,7 @@ def close_app(target: str) -> dict[str, Any]:
     key = (target or "").strip().lower()
     proc_name = PROCESS_KILL_MAP.get(key)
     if not proc_name:
-        raise ValueError(f"Закрытие «{target}» не поддерживается из соображений безопасности.")
+        raise ValueError(f"Закрытие «{target}» не поддерживается.")
     res = subprocess.run(
         ["taskkill", "/IM", proc_name, "/T"],
         capture_output=True,
@@ -379,8 +565,8 @@ def close_app(target: str) -> dict[str, Any]:
         shell=False,
     )
     if res.returncode == 0:
-        return {"ok": True, "message": f"Приложение {target} закрыто."}
-    return {"ok": False, "message": f"Не удалось закрыть {target}: возможно, оно не запущено."}
+        return {"ok": True, "message": f"Закрыл {target}."}
+    return {"ok": False, "message": f"Не получилось закрыть {target} — похоже, оно не запущено."}
 
 
 def _send_windows_vk(vk_code: int, presses: int = 1) -> None:
@@ -394,9 +580,17 @@ def _send_windows_vk(vk_code: int, presses: int = 1) -> None:
         user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
 
 
-def open_safe_url(raw_url: str, prefer_chrome: bool = False) -> dict[str, Any]:
+def open_safe_url(raw_url: str, prefer_chrome: bool = False, reuse_existing: bool = False) -> dict[str, Any]:
     url = validate_web_url(raw_url)
     host = urllib.parse.urlparse(url).netloc.replace("www.", "")
+    if reuse_existing and sys.platform == "win32":
+        keyword = SITE_TITLE_KEYWORDS.get(host.lower()) or host.split(".")[0].lower()
+        # Only reuse when opening root/home of the site — keep explicit search/video links opening fresh
+        parsed_path = urllib.parse.urlparse(url).path.strip("/")
+        if not parsed_path and keyword:
+            focused = focus_window(keyword, allow_browser_fallback=False)
+            if focused.get("ok"):
+                return {"ok": True, "message": f"Вернул открытое окно {host}!", "url": url, "reused": True}
     if prefer_chrome:
         chrome_exe = find_executable(["chrome.exe"])
         if chrome_exe:
@@ -435,7 +629,11 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             }
         return close_app(target)
     if action == "open_url":
-        return open_safe_url(target or query, prefer_chrome=True)
+        return open_safe_url(
+            target or query,
+            prefer_chrome=True,
+            reuse_existing=bool(payload.get("reuseExisting", False)),
+        )
     if action == "chrome_search":
         res = chrome_search(query or target)
         return {**res, "message": f"Ищу в Google: {query or target}."}
@@ -591,8 +789,18 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             return {"ok": True, "message": "Окна восстановлены."}
         if win_act == "maximize" and pyautogui is not None:
             pyautogui.hotkey("win", "up")
-            return {"ok": True, "message": "Окно развёрнуто."}
-        return {"ok": True, "message": f"Команда окна «{win_act}» выполнена."}
+            return {"ok": True, "message": "Развернул окно."}
+        if win_act == "focus":
+            focus_target = target or query or ""
+            res = focus_window(focus_target, allow_browser_fallback=True)
+            if res.get("ok"):
+                return res
+            # If user asked to return to an app that isn't open yet, launch it helpfully
+            low_t = focus_target.lower()
+            if low_t in ALLOWED_APPS:
+                return launch_app(low_t)
+            return res
+        return {"ok": True, "message": f"Готово: команда окна «{win_act}»."}
 
     raise ValueError(f"Неизвестное действие Windows: {action}")
 
@@ -654,9 +862,8 @@ def ask_gemini_local(api_key: str, user_text: str, history: list[dict[str, str]]
             "parts": [
                 {
                     "text": (
-                        "Ты — JARVIS, персональный голосовой ассистент на Windows. "
-                        "Отвечай исключительно на русском языке, кратко (1–3 предложения), "
-                        "естественно, уверенно и по делу — ответ будет озвучен голосом."
+                        "Ты — JARVIS, лучший друг пользователя на Windows. "
+                        "Отвечай ТОЛЬКО по-русски, живо, коротко (1–2 предложения) и на «ты», без официоза."
                     )
                 }
             ]
@@ -1562,6 +1769,15 @@ def make_handler(cfg: dict[str, Any]):
                     return
                 self._send_json(200, collect_health(cfg))
                 return
+
+            if clean_path == "/screen":
+                if not self._check_auth():
+                    self._send_json(401, {"error": "Неверный токен сопряжения JARVIS."})
+                    return
+                frame = capture_screen_frame()
+                self._send_json(200 if frame.get("ok") else 500, frame)
+                return
+
             self._send_json(404, {"error": "Маршрут не найден."})
 
         def do_POST(self) -> None:

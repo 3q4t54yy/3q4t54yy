@@ -9,6 +9,8 @@ import {
   Laptop,
   Mic,
   MicOff,
+  Monitor,
+  MonitorOff,
   Power,
   RefreshCw,
   Send,
@@ -58,18 +60,21 @@ interface AssistantViewProps {
   onExitAssistant: () => void;
   onNavigateToDownload: () => void;
   onNavigateToDocuments: () => void;
+  isScreenSharing: boolean;
+  onToggleScreenSharing: () => void;
+  onAttachScreenVideo: (el: HTMLVideoElement | null) => void;
 }
 
 const VOICE_OPTIONS: Array<{ id: MaleVoiceId; title: string; detail: string }> = [
-  { id: 'Charon', title: 'Charon', detail: 'Спокойный британский баритон (как J.A.R.V.I.S.)' },
-  { id: 'Fenrir', title: 'Fenrir', detail: 'Уверенный собранный командный тембр' },
-  { id: 'Puck', title: 'Puck', detail: 'Глубокий динамичный мужской голос' },
+  { id: 'Charon', title: 'Charon', detail: 'Тёплый спокойный мужской баритон' },
+  { id: 'Fenrir', title: 'Fenrir', detail: 'Уверенный собранный мужской тембр' },
+  { id: 'Puck', title: 'Puck', detail: 'Живой энергичный мужской голос' },
 ];
 
 const QUICK_HUD_ACTIONS: Array<{ label: string; command: string }> = [
   { label: 'Статус ПК', command: 'Проверь состояние компьютера' },
-  { label: 'Открыть YouTube', command: 'Открой YouTube' },
-  { label: 'Скриншот', command: 'Сделай скриншот' },
+  { label: 'Что на экране', command: 'Посмотри, что у меня сейчас на экране и коротко скажи' },
+  { label: 'Назад в YouTube', command: 'Зайди в YouTube обратно' },
   { label: 'Создать сайт', command: 'Сделай красивый современный веб-проект таймера и заметок в папке StarkTimer на рабочем столе и открой его' },
 ];
 
@@ -104,6 +109,9 @@ export function AssistantView({
   onExitAssistant,
   onNavigateToDownload,
   onNavigateToDocuments,
+  isScreenSharing,
+  onToggleScreenSharing,
+  onAttachScreenVideo,
 }: AssistantViewProps) {
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -205,14 +213,14 @@ export function AssistantView({
               {interimText
                 ? `«${interimText}»`
                 : settings.micPrivacyLocked
-                ? 'Доступ к микрофону закрыт. Разблокируйте его в разделе «Настройки».'
+                ? 'Микрофон закрыт. Разблокируй его в «Настройках».'
                 : mode === 'listening'
-                ? 'Говорите свободно, сэр — остановлюсь только по команде «Джарвис, стоп».'
+                ? 'Говори как с другом — я не отключусь, пока не скажешь «Джарвис, стоп».'
                 : mode === 'speaking' && latestAssistantMsg?.text
                 ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
                 : latestAssistantMsg?.text && !latestAssistantMsg.error
                 ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
-                : 'Нажмите на реактор один раз — дальше я работаю в режиме 24/7 без мыши и клавиатуры.'}
+                : 'Жми на реактор один раз — дальше я всегда рядом 24/7. Включи «Экран», чтобы я видел то же, что и ты.'}
             </p>
           </div>
 
@@ -302,6 +310,25 @@ export function AssistantView({
 
             <button
               type="button"
+              onClick={onToggleScreenSharing}
+              title={isScreenSharing ? 'Остановить показ экрана' : 'Показать экран в реальном времени'}
+              aria-label={isScreenSharing ? 'Остановить показ экрана' : 'Показать экран в реальном времени'}
+              className={`inline-flex h-11 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isScreenSharing
+                  ? 'border-sky-400/60 bg-sky-400/15 text-sky-200 hover:bg-sky-400/25'
+                  : 'border-slate-800 bg-[#0D1117] text-slate-300 hover:border-sky-400/40 hover:text-sky-200'
+              }`}
+            >
+              {isScreenSharing ? (
+                <MonitorOff className="h-4 w-4 text-sky-300" />
+              ) : (
+                <Monitor className="h-4 w-4" />
+              )}
+              <span>{isScreenSharing ? 'Вижу экран' : 'Экран'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onUpdateSettings({ speakerMuted: !settings.speakerMuted })}
               title={settings.speakerMuted ? 'Включить звук' : 'Выключить звук'}
               aria-label={settings.speakerMuted ? 'Включить звук' : 'Выключить звук'}
@@ -318,6 +345,28 @@ export function AssistantView({
               )}
             </button>
           </div>
+
+          {isScreenSharing && (
+            <div className="mt-4 w-full max-w-[260px] overflow-hidden rounded-lg border border-sky-400/35 bg-[#05080D]">
+              <div className="flex items-center justify-between border-b border-sky-400/15 px-2.5 py-1 text-[10px] font-mono text-sky-200">
+                <span>LIVE · ЭКРАН</span>
+                <button
+                  type="button"
+                  onClick={onToggleScreenSharing}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Скрыть
+                </button>
+              </div>
+              <video
+                ref={onAttachScreenVideo}
+                muted
+                playsInline
+                autoPlay
+                className="block h-[132px] w-full object-cover"
+              />
+            </div>
+          )}
         </div>
 
         {/* One-tap real command strip + concise voice hint footer */}

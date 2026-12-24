@@ -33,6 +33,12 @@ const chatSchema = z.object({
     .max(12)
     .optional(),
   bridgeConnected: z.boolean().default(false),
+  screenFrame: z
+    .object({
+      mimeType: z.enum(['image/jpeg', 'image/png']),
+      data: z.string().min(100).max(4_000_000),
+    })
+    .optional(),
 });
 
 const ttsSchema = z.object({
