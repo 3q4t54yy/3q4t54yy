@@ -86,7 +86,7 @@ async function startServer() {
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       fastModel: 'gemini-3.5-flash-lite',
       elevenlabsConfigured: isElevenLabsConfigured(),
-      ttsModel: isElevenLabsConfigured() ? 'elevenlabs-flash-v2.5' : 'edge-neural-brian-ru',
+      ttsModel: isElevenLabsConfigured() ? 'elevenlabs-multilingual-v2' : 'edge-neural-brian-ru',
       windowsExeBuildSupported: false,
       windowsBuildReason:
         'Сервер работает на Linux без компилятора Windows PE (Inno Setup / NSIS).',

@@ -132,11 +132,11 @@ export function useJarvisVoice({
   const speakingPulseTimerRef = useRef<number | null>(null);
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
 
-  // Update active volume immediately without interrupting playback (boosted cleanly via compressor)
+  // Update active volume cleanly without clipping or pumping neural voices
   useEffect(() => {
     const effective = speakerMuted ? 0 : Math.max(0, Math.min(1, volume));
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = effective * 1.45;
+      gainNodeRef.current.gain.value = effective;
     }
     if (audioElRef.current) {
       audioElRef.current.volume = effective;
@@ -155,15 +155,15 @@ export function useJarvisVoice({
       if (!gainNodeRef.current || gainNodeRef.current.context !== audioCtxRef.current) {
         const ctx = audioCtxRef.current;
         const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -16;
-        comp.knee.value = 18;
-        comp.ratio.value = 4;
-        comp.attack.value = 0.005;
-        comp.release.value = 0.15;
+        comp.threshold.value = -4;
+        comp.knee.value = 12;
+        comp.ratio.value = 2;
+        comp.attack.value = 0.006;
+        comp.release.value = 0.12;
 
         const gain = ctx.createGain();
         const effective = mutedRef.current ? 0 : Math.max(0, Math.min(1, volumeRef.current));
-        gain.gain.value = effective * 1.45;
+        gain.gain.value = effective;
 
         gain.connect(comp);
         comp.connect(ctx.destination);
@@ -760,7 +760,7 @@ export function useJarvisVoice({
           if (!isSpeakingRef.current && epoch === playbackEpochRef.current) {
             controller.abort();
           }
-        }, 7000);
+        }, 12000);
         try {
           const res = await fetch('/api/tts/stream', {
             method: 'POST',
@@ -905,7 +905,7 @@ export function useJarvisVoice({
 
   const testVoice = useCallback(() => {
     unlockAudio();
-    void speak('Связь установлена. Я Джарвис, готов к работе.');
+    void speak('Джарвис на связи. Голос и управление системой работают чисто и без задержек.');
   }, [speak, unlockAudio]);
 
   // Only tear down AudioContext on real component unmount (fixes premature AudioContext close bug!)

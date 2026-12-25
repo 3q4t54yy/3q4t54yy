@@ -66,9 +66,9 @@ interface AssistantViewProps {
 }
 
 const VOICE_OPTIONS: Array<{ id: MaleVoiceId; title: string; detail: string }> = [
-  { id: 'Charon', title: 'Charon', detail: 'Тёплый спокойный мужской баритон' },
-  { id: 'Fenrir', title: 'Fenrir', detail: 'Уверенный собранный мужской тембр' },
-  { id: 'Puck', title: 'Puck', detail: 'Живой энергичный мужской голос' },
+  { id: 'Charon', title: 'Charon (Daniel)', detail: 'Глубокий, чёткий, спокойный баритон' },
+  { id: 'Fenrir', title: 'Fenrir (Brian)', detail: 'Тёплый, уверенный, бархатный голос' },
+  { id: 'Puck', title: 'Puck (Adam)', detail: 'Чистый, собранный, современный тембр' },
 ];
 
 const QUICK_HUD_ACTIONS: Array<{ label: string; command: string }> = [
@@ -215,12 +215,12 @@ export function AssistantView({
                 : settings.micPrivacyLocked
                 ? 'Микрофон закрыт. Разблокируй его в «Настройках».'
                 : mode === 'listening'
-                ? 'Говори как с другом — я не отключусь, пока не скажешь «Джарвис, стоп».'
+                ? 'Говори свободно — остановлюсь по команде «Джарвис, стоп».'
                 : mode === 'speaking' && latestAssistantMsg?.text
                 ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
                 : latestAssistantMsg?.text && !latestAssistantMsg.error
                 ? latestAssistantMsg.text.replace(/[*#`_~>]/g, '').slice(0, 190)
-                : 'Жми на реактор один раз — дальше я всегда рядом 24/7. Включи «Экран», чтобы я видел то же, что и ты.'}
+                : 'Нажми на реактор для режима 24/7. Включи «Экран», чтобы я видел всё и мог нажимать прямо по нему.'}
             </p>
           </div>
 
@@ -747,7 +747,7 @@ export function AssistantView({
                     Активный движок речи:{' '}
                     <span className="text-slate-300">
                       {activeTtsEngine === 'elevenlabs'
-                        ? 'ElevenLabs Flash v2.5'
+                        ? 'ElevenLabs Multilingual v2'
                         : activeTtsEngine === 'neural-stream'
                         ? 'Neural Voice (ru-RU)'
                         : 'Neural MP3 (ru-RU)'}

@@ -361,7 +361,7 @@ export default function App() {
         if (
           !screenFrame &&
           bridgePaired &&
-          /(экран|видишь|посмотри|глянь|тут|здесь|что\s+это|что\s+открыто|что\s+за\s+видео|куда\s+нажать|ошибк|прочитай|ekran|korsang|ko'?r)/i.test(
+          /(экран|видишь|посмотри|глянь|тут|здесь|что\s+это|что\s+открыто|что\s+за\s+видео|куда\s+нажать|нажми|кликни|сюда|туда|вот\s+эт|открой\s+эт|прокрути|листай|выше|ниже|вкладк|телеграм|telegram|чат|ошибк|прочитай|ekran|korsang|ko'?r|och)/i.test(
             text
           )
         ) {
@@ -476,7 +476,11 @@ export default function App() {
           if (autoActions.length > 1) {
             setThinkingStatus(`Выполняю шаги на Windows (${autoActions.length})…`);
           }
-          for (const action of autoActions) {
+          for (let i = 0; i < autoActions.length; i++) {
+            const action = autoActions[i];
+            if (i > 0) {
+              await new Promise((r) => window.setTimeout(r, 160));
+            }
             try {
               const exec = await dispatchWindowsAction(
                 settingsRef.current.bridgeUrl,
@@ -490,7 +494,7 @@ export default function App() {
               }
             } catch {
               bridgeFailures += 1;
-              bridgeResults.push('Не удалось связаться с компьютером. Проверьте, запущен ли JARVIS в трее.');
+              bridgeResults.push('Нет связи с компьютером. Проверь, запущен ли JARVIS в трее.');
             }
           }
           if (bridgeFailures > 0) {
@@ -772,15 +776,15 @@ export default function App() {
       case 'muted':
         return 'Микрофон закрыт';
       case 'listening':
-        return settings.continuousMode ? 'Слушаю тебя, бро' : 'Слушаю…';
+        return settings.continuousMode ? 'Слушаю тебя' : 'Слушаю…';
       case 'thinking':
-        return voice.isSynthesizing ? 'Озвучиваю…' : thinkingStatus || 'Секунду, думаю…';
+        return voice.isSynthesizing ? 'Озвучиваю…' : thinkingStatus || 'Выполняю…';
       case 'speaking':
-        return 'JARVIS говорит';
+        return 'JARVIS отвечает';
       case 'error':
-        return 'Нужна минутка внимания';
+        return 'Требуется внимание';
       default:
-        return voiceSessionActive ? 'Я на связи, говори' : 'Включи JARVIS';
+        return voiceSessionActive ? 'Готов к работе' : 'Активировать JARVIS';
     }
   }, [assistantMode, settings.continuousMode, thinkingStatus, voice.isSynthesizing, voiceSessionActive]);
 
@@ -999,7 +1003,7 @@ export default function App() {
 
       <footer className="border-t border-slate-800/60 bg-[#07090D]">
         <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center lg:px-8">
-          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.4.0</p>
+          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.5.0</p>
           <div className="flex items-center gap-5">
             <button
               type="button"

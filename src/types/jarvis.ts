@@ -59,7 +59,11 @@ export interface WindowsActionPayload {
     | 'media_control'
     | 'screenshot'
     | 'system_info'
-    | 'delete_file';
+    | 'delete_file'
+    | 'click_screen'
+    | 'scroll_screen'
+    | 'press_hotkey'
+    | 'telegram_send';
   target?: string;
   query?: string;
   path?: string;
@@ -71,6 +75,15 @@ export interface WindowsActionPayload {
   volumeAction?: 'up' | 'down' | 'mute';
   windowAction?: 'minimize' | 'maximize' | 'restore' | 'close' | 'focus';
   reuseExisting?: boolean;
+  x?: number;
+  y?: number;
+  button?: 'left' | 'right';
+  doubleClick?: boolean;
+  direction?: 'up' | 'down';
+  amount?: number;
+  hotkey?: string;
+  contact?: string;
+  sendNow?: boolean;
 }
 
 export interface ChatMessage {

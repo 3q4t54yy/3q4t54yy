@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,10 +42,29 @@ except ImportError:
 
 try:
     import pyautogui
+    pyautogui.PAUSE = 0.04
 except ImportError:
     pyautogui = None
 
-VERSION = "1.4.0"
+
+def _init_dpi_awareness() -> None:
+    """Keep ImageGrab screenshots and pyautogui click coordinates aligned 1:1 on HiDPI Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+_init_dpi_awareness()
+
+VERSION = "1.5.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://jarvis-6707.ai.studio"
@@ -416,23 +436,195 @@ SITE_TITLE_KEYWORDS = {
 }
 
 
-def _bring_hwnd_to_front(hwnd: int) -> None:
+_BROWSER_SITE_KEYWORDS = {
+    "youtube",
+    "ютуб",
+    "twitch",
+    "твич",
+    "github",
+    "гитхаб",
+    "вконтакте",
+    "vk",
+    "chatgpt",
+    "gmail",
+    "reddit",
+    "кинопоиск",
+    "kinopoisk",
+    "whatsapp",
+}
+
+_CHROMIUM_PROCS = {"chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+
+ALLOWED_HOTKEYS: dict[str, tuple[str, ...]] = {
+    "enter": ("enter",),
+    "escape": ("esc",),
+    "esc": ("esc",),
+    "tab": ("tab",),
+    "space": ("space",),
+    "backspace": ("backspace",),
+    "ctrl+t": ("ctrl", "t"),
+    "ctrl+w": ("ctrl", "w"),
+    "ctrl+l": ("ctrl", "l"),
+    "ctrl+f": ("ctrl", "f"),
+    "ctrl+tab": ("ctrl", "tab"),
+    "ctrl+shift+tab": ("ctrl", "shift", "tab"),
+    "ctrl+shift+a": ("ctrl", "shift", "a"),
+    "ctrl+c": ("ctrl", "c"),
+    "ctrl+v": ("ctrl", "v"),
+    "ctrl+a": ("ctrl", "a"),
+    "ctrl+z": ("ctrl", "z"),
+    "alt+tab": ("alt", "tab"),
+    "alt+f4": ("alt", "f4"),
+    "win+d": ("win", "d"),
+    "win+e": ("win", "e"),
+    "win+left": ("win", "left"),
+    "win+right": ("win", "right"),
+    "up": ("up",),
+    "down": ("down",),
+    "left": ("left",),
+    "right": ("right",),
+    "pageup": ("pageup",),
+    "pagedown": ("pagedown",),
+    "home": ("home",),
+    "end": ("end",),
+    "f5": ("f5",),
+}
+
+
+def _paste_text_utf8(text: str) -> None:
+    """Paste text via UTF-8 Windows clipboard so Cyrillic/Latin never breaks on active keyboard layout."""
+    if not text:
+        return
+    if pyautogui is None:
+        raise RuntimeError("Пакет pyautogui не установлен.")
+    if sys.platform == "win32":
+        subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
+            ],
+            input=text.encode("utf-8"),
+            shell=False,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        time.sleep(0.06)
+        pyautogui.hotkey("ctrl", "v")
+    else:
+        pyautogui.write(text, interval=0.01)
+
+
+def _configure_win32_apis():
     import ctypes
+    from ctypes import wintypes
 
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+
+    user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_void_p]
+    user32.keybd_event.restype = None
+
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    return user32, kernel32
+
+
+def _bring_hwnd_to_front(hwnd: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    user32, kernel32 = _configure_win32_apis()
     SW_RESTORE = 9
     SW_SHOW = 5
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, SW_RESTORE)
+    HWND_TOPMOST = wintypes.HWND(-1)
+    HWND_NOTOPMOST = wintypes.HWND(-2)
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_SHOWWINDOW = 0x0040
+    VK_MENU = 0x12
+    KEYEVENTF_KEYUP = 0x0002
+
+    target = wintypes.HWND(int(hwnd))
+    if user32.IsIconic(target):
+        user32.ShowWindow(target, SW_RESTORE)
     else:
-        user32.ShowWindow(hwnd, SW_SHOW)
+        user32.ShowWindow(target, SW_SHOW)
+
+    fg_hwnd = user32.GetForegroundWindow()
+    curr_tid = kernel32.GetCurrentThreadId()
+    pid_tmp = wintypes.DWORD(0)
+    fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(pid_tmp)) if fg_hwnd else 0
+    attached = False
     try:
-        # Pressing and releasing Alt satisfies Windows foreground-lock heuristics cleanly
-        user32.keybd_event(0x12, 0, 0, 0)
-        user32.SetForegroundWindow(hwnd)
-        user32.keybd_event(0x12, 0, 0x0002, 0)
+        if fg_tid and fg_tid != curr_tid:
+            attached = bool(user32.AttachThreadInput(curr_tid, fg_tid, True))
+        user32.BringWindowToTop(target)
+        # Brief topmost toggle reliably raises windows over fullscreen/locked z-order
+        user32.SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetForegroundWindow(target)
+
+        if user32.GetForegroundWindow() != target.value:
+            user32.keybd_event(VK_MENU, 0, 0, None)
+            user32.SetForegroundWindow(target)
+            user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, None)
     except Exception:
-        user32.SetForegroundWindow(hwnd)
+        try:
+            user32.SetForegroundWindow(target)
+        except Exception:
+            pass
+    finally:
+        if attached:
+            try:
+                user32.AttachThreadInput(curr_tid, fg_tid, False)
+            except Exception:
+                pass
+
+    return bool(user32.GetForegroundWindow() == target.value)
 
 
 def _list_visible_windows() -> list[tuple[int, str, str]]:
@@ -440,14 +632,17 @@ def _list_visible_windows() -> list[tuple[int, str, str]]:
     if sys.platform != "win32":
         return []
     import ctypes
+    from ctypes import wintypes
 
-    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    user32, _ = _configure_win32_apis()
     results: list[tuple[int, str, str]] = []
-    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
 
     def _cb(hwnd, _lparam):
         try:
-            if not user32.IsWindowVisible(hwnd):
+            if not hwnd or not user32.IsWindowVisible(hwnd):
                 return True
             length = user32.GetWindowTextLengthW(hwnd)
             if length <= 0:
@@ -461,12 +656,12 @@ def _list_visible_windows() -> list[tuple[int, str, str]]:
             # Never steal focus back to our own JARVIS window when switching to browser/sites
             if "jarvis assistant" in title_lower or title_lower == "jarvis":
                 return True
-            pid = ctypes.c_ulong()
+            pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             proc_name = ""
             if psutil and pid.value:
                 try:
-                    proc_name = (psutil.Process(pid.value).name() or "").lower()
+                    proc_name = (psutil.Process(int(pid.value)).name() or "").lower()
                 except Exception:
                     proc_name = ""
             results.append((int(hwnd), title_lower, proc_name))
@@ -489,19 +684,36 @@ def focus_window(query: str, allow_browser_fallback: bool = True) -> dict[str, A
     title_keys, proc_keys = WINDOW_FOCUS_ALIASES.get(key, ([key], [f"{key}.exe"]))
     windows = _list_visible_windows()
 
-    # Pass 1: exact window title match (e.g. "YouTube" inside an already-open Chrome window!)
-    for hwnd, title_lower, proc_name in windows:
+    # Pass 1: exact window title match (e.g. "YouTube" as active tab in Chrome/Edge)
+    for hwnd, title_lower, _proc_name in windows:
         if any(tk in title_lower for tk in title_keys):
             _bring_hwnd_to_front(hwnd)
-            return {"ok": True, "matched": "title", "message": f"Переключил на {raw}!"}
+            return {"ok": True, "matched": "title", "message": f"Переключил на {raw}."}
 
-    # Pass 2: matching process name (e.g. steam.exe, telegram.exe, discord.exe)
-    for hwnd, title_lower, proc_name in windows:
+    # Pass 2: matching process name (e.g. steam.exe, telegram.exe, or browser containing background tab)
+    for hwnd, _title_lower, proc_name in windows:
         if proc_name and any(pk == proc_name for pk in proc_keys):
-            # If user asked for a specific site (like YouTube) and only generic browser matched, still bring browser up
-            if allow_browser_fallback or proc_name not in ("chrome.exe", "msedge.exe", "firefox.exe"):
+            if allow_browser_fallback or proc_name not in ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"):
                 _bring_hwnd_to_front(hwnd)
-                return {"ok": True, "matched": "process", "message": f"Вернул окно {raw}!"}
+                # Background browser tab switch: Chromium Tab Search (Ctrl+Shift+A) finds exact open YouTube/etc. tab
+                if (
+                    allow_browser_fallback
+                    and key in _BROWSER_SITE_KEYWORDS
+                    and proc_name in _CHROMIUM_PROCS
+                    and pyautogui is not None
+                ):
+                    try:
+                        time.sleep(0.25)
+                        pyautogui.hotkey("ctrl", "shift", "a")
+                        time.sleep(0.25)
+                        search_kw = title_keys[0] if title_keys else key
+                        _paste_text_utf8(search_kw)
+                        time.sleep(0.30)
+                        pyautogui.press("enter")
+                        return {"ok": True, "matched": "browser_tab_search", "message": f"Переключил на вкладку {raw}."}
+                    except Exception:
+                        pass
+                return {"ok": True, "matched": "process", "message": f"Переключил на окно {raw}."}
 
     return {"ok": False, "message": f"Окно «{raw}» сейчас не открыто."}
 
@@ -710,22 +922,7 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
             }
         if pyautogui is None:
             return {"ok": False, "message": "Пакет pyautogui не установлен."}
-        # Use clipboard paste so Cyrillic/Russian/Uzbek Unicode text types flawlessly
-        if sys.platform == "win32" and any(ord(ch) > 127 for ch in text):
-            subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-Command",
-                    "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-                ],
-                input=text.encode("utf-8"),
-                shell=False,
-                check=False,
-            )
-            pyautogui.hotkey("ctrl", "v")
-        else:
-            pyautogui.write(text, interval=0.01)
+        _paste_text_utf8(text)
         return {"ok": True, "message": "Текст введён в активное окно."}
     if action == "volume_control":
         vol_act = str(payload.get("volumeAction") or target or "up").strip().lower()
@@ -801,6 +998,102 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
                 return launch_app(low_t)
             return res
         return {"ok": True, "message": f"Готово: команда окна «{win_act}»."}
+    if action == "click_screen":
+        if pyautogui is None:
+            return {"ok": False, "message": "Пакет pyautogui не установлен."}
+        try:
+            nx = float(payload.get("x"))
+            ny = float(payload.get("y"))
+        except (TypeError, ValueError):
+            raise ValueError("Не указаны координаты x и y (0–1000) для клика.")
+        screen_w, screen_h = pyautogui.size()
+        nx = max(0.0, min(1000.0, nx))
+        ny = max(0.0, min(1000.0, ny))
+        px = max(2, min(int(screen_w) - 2, int(round((nx / 1000.0) * screen_w))))
+        py = max(2, min(int(screen_h) - 2, int(round((ny / 1000.0) * screen_h))))
+        btn = str(payload.get("button") or "left").strip().lower()
+        if btn not in ("left", "right"):
+            btn = "left"
+        double_click = bool(payload.get("doubleClick", False))
+        pyautogui.moveTo(px, py, duration=0.08)
+        if double_click:
+            pyautogui.doubleClick(px, py, button=btn)
+            return {"ok": True, "message": "Дважды нажал на элемент.", "x": px, "y": py}
+        pyautogui.click(px, py, button=btn)
+        return {"ok": True, "message": "Нажал на элемент.", "x": px, "y": py}
+    if action == "scroll_screen":
+        if pyautogui is None:
+            return {"ok": False, "message": "Пакет pyautogui не установлен."}
+        if payload.get("x") is not None and payload.get("y") is not None:
+            try:
+                screen_w, screen_h = pyautogui.size()
+                nx = max(0.0, min(1000.0, float(payload.get("x"))))
+                ny = max(0.0, min(1000.0, float(payload.get("y"))))
+                px = max(2, min(int(screen_w) - 2, int(round((nx / 1000.0) * screen_w))))
+                py = max(2, min(int(screen_h) - 2, int(round((ny / 1000.0) * screen_h))))
+                pyautogui.moveTo(px, py, duration=0.05)
+            except (TypeError, ValueError):
+                pass
+        direction = str(payload.get("direction") or "down").strip().lower()
+        try:
+            amount = max(1, min(15, int(payload.get("amount") or 4)))
+        except (TypeError, ValueError):
+            amount = 4
+        delta = amount * 120 if direction == "up" else -amount * 120
+        pyautogui.scroll(delta)
+        return {"ok": True, "message": "Прокрутил вверх." if direction == "up" else "Прокрутил вниз."}
+    if action == "press_hotkey":
+        if pyautogui is None:
+            return {"ok": False, "message": "Пакет pyautogui не установлен."}
+        hk = str(payload.get("hotkey") or target or "").strip().lower().replace(" ", "")
+        keys = ALLOWED_HOTKEYS.get(hk)
+        if not keys:
+            raise ValueError(f"Сочетание клавиш «{hk}» не разрешено.")
+        pyautogui.hotkey(*keys)
+        return {"ok": True, "message": f"Нажал {hk}."}
+    if action == "telegram_send":
+        if pyautogui is None:
+            return {"ok": False, "message": "Пакет pyautogui не установлен."}
+        contact = str(payload.get("contact") or target or "").strip()
+        msg_text = str(payload.get("text") or content or "").strip()
+        send_now = bool(payload.get("sendNow", False))
+        if not contact:
+            raise ValueError("Не указан контакт для Telegram.")
+
+        focused = focus_window("telegram", allow_browser_fallback=False)
+        if not focused.get("ok"):
+            launched = launch_app("telegram")
+            if not launched.get("ok"):
+                return {"ok": False, "message": launched.get("message") or "Telegram Desktop не найден."}
+            ready = False
+            for _ in range(6):
+                time.sleep(0.5)
+                if focus_window("telegram", allow_browser_fallback=False).get("ok"):
+                    ready = True
+                    break
+            if not ready:
+                return {"ok": False, "message": "Не удалось дождаться окна Telegram Desktop."}
+
+        time.sleep(0.30)
+        pyautogui.hotkey("ctrl", "f")
+        time.sleep(0.25)
+        pyautogui.hotkey("ctrl", "a")
+        pyautogui.press("backspace")
+        _paste_text_utf8(contact)
+        time.sleep(0.75)
+        pyautogui.press("down")
+        time.sleep(0.15)
+        pyautogui.press("enter")
+        time.sleep(0.35)
+
+        if msg_text:
+            _paste_text_utf8(msg_text)
+            if send_now:
+                time.sleep(0.15)
+                pyautogui.press("enter")
+                return {"ok": True, "message": f"Отправил сообщение контакту {contact} в Telegram."}
+            return {"ok": True, "message": f"Открыл чат с {contact} и ввёл текст."}
+        return {"ok": True, "message": f"Открыл чат с {contact} в Telegram."}
 
     raise ValueError(f"Неизвестное действие Windows: {action}")
 
@@ -862,8 +1155,8 @@ def ask_gemini_local(api_key: str, user_text: str, history: list[dict[str, str]]
             "parts": [
                 {
                     "text": (
-                        "Ты — JARVIS, лучший друг пользователя на Windows. "
-                        "Отвечай ТОЛЬКО по-русски, живо, коротко (1–2 предложения) и на «ты», без официоза."
+                        "Ты — JARVIS, личный профессиональный голосовой ассистент пользователя на Windows. "
+                        "Отвечай ТОЛЬКО по-русски, спокойно, чётко, без шуток и без сленга, на «ты», 1–2 предложения."
                     )
                 }
             ]
@@ -906,21 +1199,21 @@ def handle_voice_command(raw_text: str, cfg: dict[str, Any], history: list[dict[
 
     # 1. Приветствия и базовый диалог
     if not text or re.fullmatch(r"(привет|здравствуй|здравствуйте|хай|добрый день|доброе утро|добрый вечер|на связи|ты тут|слушаешь)[!.?]*", lower):
-        return {"ok": True, "reply": "Слушаю вас. Чем могу помочь на компьютере?", "source": "local"}
+        return {"ok": True, "reply": "На связи. Какая задача?", "source": "local"}
 
     if re.search(r"(кто ты|как тебя зовут|что ты умеешь)", lower):
         return {
             "ok": True,
             "reply": (
-                "Я Джарвис — ваш голосовой помощник прямо на Windows. "
-                "Могу открывать и закрывать программы, искать в Google и на YouTube, "
-                "создавать папки и файлы, находить документы, считать и показывать нагрузку системы."
+                "Я Джарвис — твой голосовой ассистент на Windows. "
+                "Переключаю окна и вкладки, кликаю по элементам на экране, отправляю сообщения в Telegram, "
+                "открываю программы и работаю с файлами."
             ),
             "source": "local",
         }
 
     if re.search(r"(спасибо|благодарю|молодец|отлично|красавчик)", lower):
-        return {"ok": True, "reply": "Всегда к вашим услугам.", "source": "local"}
+        return {"ok": True, "reply": "Принято. Обращайся.", "source": "local"}
 
     # 2. Время и дата
     if re.search(r"(который час|сколько времени|текущее время|время сейчас)", lower):
