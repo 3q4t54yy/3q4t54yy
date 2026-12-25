@@ -198,7 +198,7 @@ const FUNCTION_TOOLS = [
         steps: { type: 'number', description: 'Количество шагов изменения громкости (1–10).' },
         volumeAction: { type: 'string', enum: ['up', 'down', 'mute'] },
         mediaAction: { type: 'string', enum: ['play_pause', 'next', 'prev'] },
-        windowAction: { type: 'string', enum: ['minimize', 'maximize', 'restore', 'close', 'focus'] },
+        windowAction: { type: 'string', enum: ['minimize', 'maximize', 'restore', 'close', 'focus', 'back'] },
         reuseExisting: { type: 'boolean', description: 'Если true, сначала переключиться на уже открытое окно с таким сайтом вместо открытия новой вкладки.' },
         summary: { type: 'string', description: 'Краткое описание действия на русском.' },
       },
@@ -430,7 +430,7 @@ function analyzeIntent(message: string): {
     ) && !/(файл|папк|на\s+компьютере|на\s+рабочем\s+столе)/i.test(lower);
 
   const needsFunctionTools =
-    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|telegram|сообщен|черновик|открой|зайди|запусти|закрой|сверни|разверни|верни|переключ|обратно|назад|окно|вкладк|обнови|папк|файл|переименуй|напечатай|введи|нажми|кликни|прокрути|листай|кнопк|экран|чат|отправь|chrome|хром|youtube|ютуб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор|проект|прое[кх]т|proekt|loyiha|програм|приложен|код|скрипт|страниц|лендинг|портфолио|игр|бот|html|css|js|javascript|python|питон|react|веб|создай|сделай|напиши|построй|разработ|сгенерир|собери)/i.test(
+    /(посчита|вычисл|умнож|раздел|плюс|минус|корень|процент|\d+\s*[+\-*/^×÷]\s*\d+|документ|сохрани|отч[её]т|заметк|конспект|письм|email|почт|телеграм|телег|тг|telegram|сообщен|черновик|открой|зайди|войди|запусти|закрой|сверни|разверни|верни|переключ|обратно|назад|обрант|orqa|qayt|och|kir|bos|yoz|окно|вкладк|обнови|папк|файл|переименуй|напечатай|введи|нажми|кликни|прокрути|листай|кнопк|экран|чат|отправь|chrome|хром|youtube|ютуб|ютюб|сайт|калькулятор|блокнот|проводник|vscode|vs\s*code|дискорд|discord|spotify|спотифай|steam|стим|громк|тише|громче|без\s+звука|звук|скриншот|снимок|пауза|следующ|предыдущ|музык|трек|видео|компьютер|windows|нагрузк|памят|процессор|проект|прое[кх]т|proekt|loyiha|програм|приложен|код|скрипт|страниц|лендинг|портфолио|игр|бот|html|css|js|javascript|python|питон|react|веб|создай|сделай|напиши|построй|разработ|сгенерир|собери)/i.test(
       lower
     );
 
@@ -474,7 +474,7 @@ const INSTANT_APPS: Array<{ pattern: RegExp; target: string; label: string }> = 
   { pattern: /(?:калькулятор|calculator)/i, target: 'calculator', label: 'калькулятор' },
   { pattern: /(?:блокнот|notepad)/i, target: 'notepad', label: 'блокнот' },
   { pattern: /(?:проводник|explorer|файловый\s+менеджер)/i, target: 'explorer', label: 'проводник' },
-  { pattern: /(?:телеграм|телеграмм|telegram)/i, target: 'telegram', label: 'Telegram' },
+  { pattern: /(?:телеграм\w*|телег[уаеи]|telegram|(?:\s|^)тг(?:\s|$|[.,!?]))/i, target: 'telegram', label: 'Telegram' },
   { pattern: /(?:дискорд|discord)/i, target: 'discord', label: 'Discord' },
   { pattern: /(?:спотифай|spotify)/i, target: 'spotify', label: 'Spotify' },
   { pattern: /(?:стим|steam)/i, target: 'steam', label: 'Steam' },
@@ -564,18 +564,33 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     ]);
   };
 
-  // Instant Telegram send ("напиши в телеграм Али привет как дела", "отправь в телеграме Максу ...")
-  const tgSendMatch = text.match(
-    /(?:напиши|отправь(?:\s+сообщение)?)\s+(?:в\s+)?(?:телеграм[е]?|telegram|тг)\s+([^\s,:]+)(?:[\s,:]+(.+))?$/i
-  );
-  if (tgSendMatch && tgSendMatch[1] && tgSendMatch[2]?.trim()) {
-    const contact = tgSendMatch[1].trim();
-    const body = tgSendMatch[2].trim().replace(/^[«"']|[»"']$/g, '');
-    return requireBridge(
-      `Telegram: написать ${contact}`,
-      { action: 'telegram_send', contact, text: body, sendNow: true },
-      `Открываю Telegram и отправляю сообщение для ${contact}.`
-    );
+  // Instant Telegram send — supports ALL word orders:
+  // "напиши в телеграм Али привет", "напиши Али в телеграм привет", "зайди в телеграм и напиши Али привет", "отправь в тг @user ..."
+  const tgPatterns: RegExp[] = [
+    /(?:зайди\s+в\s+(?:телеграм\w*|телег[уе]|telegram|тг)\s+(?:и\s+)?)?(?:напиши|отправь(?:\s+сообщение)?)\s+(?:в\s+)?(?:телеграм\w*|телег[уе]|telegram|тг)\s+([^\s,:]+)(?:[\s,:]+(.+))?$/i,
+    /(?:напиши|отправь(?:\s+сообщение)?)\s+([^\s,:]+)\s+(?:в\s+)(?:телеграм\w*|телег[уе]|telegram|тг)(?:[\s,:]+(.+))?$/i,
+  ];
+  for (const pat of tgPatterns) {
+    const m = text.match(pat);
+    if (m && m[1] && m[2]?.trim()) {
+      const contact = m[1].trim();
+      const body = m[2].trim().replace(/^[«"']|[»"']$/g, '');
+      if (body && !/^(?:в|на|и|telegram|телеграм\w*)$/i.test(contact)) {
+        return requireBridge(
+          `Telegram: написать ${contact}`,
+          { action: 'telegram_send', contact, text: body, sendNow: true },
+          `Открываю Telegram и отправляю сообщение для ${contact}.`
+        );
+      }
+    }
+  }
+
+  // Instant Telegram open/focus (ANY phrasing in Russian or Uzbek!)
+  if (
+    /(?:открой|зайди|войди|перейди|запусти|включи|вернись|переключись|покажи|och|kir|qayt).{0,16}(?:телеграм\w*|телег[уе]|telegram|(?:\s|^)тг(?:\s|$|[.,!?]))/i.test(lower) ||
+    /(?:телеграм\w*|телег[уе]|telegram).{0,10}(?:открой|зайди|включи|och|kir|qayt)/i.test(lower)
+  ) {
+    return requireBridge('Открыть Telegram', { action: 'launch_app', target: 'telegram' }, 'Открываю Telegram.');
   }
 
   // Instant screen scroll & common browser hotkeys
@@ -585,8 +600,14 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
   if (/^(?:прокрути|листай|скролль|подними)\s+(?:чуть\s+)?вверх[.!]*$/i.test(lower)) {
     return requireBridge('Прокрутить вверх', { action: 'scroll_screen', direction: 'up', amount: 6 }, 'Прокручиваю вверх.');
   }
-  if (/^(?:обнови\s+страницу|перезагрузи\s+страницу|обновить\s+страницу)[.!]*$/i.test(lower)) {
+  if (/^(?:обнови\s+страницу|перезагрузи\s+страницу|обновить\s+страницу|обнови)[.!]*$/i.test(lower)) {
     return requireBridge('Обновить страницу', { action: 'press_hotkey', hotkey: 'f5' }, 'Обновляю страницу.');
+  }
+  if (/^(?:назад\s+в\s+браузере|предыдущая\s+страница|страницу\s+назад)[.!]*$/i.test(lower)) {
+    return requireBridge('Назад в браузере', { action: 'press_hotkey', hotkey: 'alt+left' }, 'Возвращаюсь на предыдущую страницу.');
+  }
+  if (/^(?:впер[её]д\s+в\s+браузере|следующая\s+страница)[.!]*$/i.test(lower)) {
+    return requireBridge('Вперёд в браузере', { action: 'press_hotkey', hotkey: 'alt+right' }, 'Перехожу вперёд.');
   }
   if (/^(?:закрой\s+вкладку|закрыть\s+вкладку)[.!]*$/i.test(lower)) {
     return requireBridge('Закрыть вкладку', { action: 'press_hotkey', hotkey: 'ctrl+w' }, 'Закрываю вкладку.');
@@ -598,9 +619,9 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     return requireBridge('Следующая вкладка', { action: 'press_hotkey', hotkey: 'ctrl+tab' }, 'Переключаю вкладку.');
   }
 
-  // Smart window switch / return back ("зайди в ютуб обратно", "вернись в стим", "переключись на хром")
+  // Smart window switch / return back ("зайди в ютуб обратно", "вернись в стим", "переключись на хром", "назад", "orqaga", "qayt")
   const isSwitchBack =
-    /(обратно|назад|вернись|верни|переключись|переключи|покажи\s+окно|obratno|qaytib|qayt|qaytar)/i.test(lower);
+    /(обратно|назад|вернись|верни|переключись|переключи|покажи\s+окно|obratno|abratn|qaytib|qayt|qaytar|orqaga|orqa\s+kir|orqaga\s+qayt)/i.test(lower);
   if (isSwitchBack) {
     for (const site of KNOWN_SITES) {
       if (site.pattern.test(lower)) {
@@ -619,6 +640,10 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
           `Переключаю на ${app.label}.`
         );
       }
+    }
+    // Generic "назад / обратно / вернись / прежнее окно / orqaga / qayt" -> instant native Alt+Tab!
+    if (/^(?:обратно|назад|вернись|предыдущее\s+окно|прошлое\s+окно|обрантно|abratno|orqaga|orqa\s+kir|qayt|qaytib\s+kir)[.! ]*$/i.test(lower)) {
+      return requireBridge('Предыдущее окно (Alt+Tab)', { action: 'manage_window', windowAction: 'back' }, 'Возвращаюсь в предыдущее окно.');
     }
   }
 
@@ -706,8 +731,8 @@ function tryInstantCommand(rawMessage: string, bridgeConnected: boolean): ChatRe
     }
   }
 
-  // Open known desktop apps (check only if no complex multi-step query attached)
-  if (/^(?:открой|запусти|включи)\s+/i.test(lower) && lower.length < 48) {
+  // Open known desktop apps ("открой", "зайди в", "войди в", "перейди в", "запусти", "включи")
+  if (/^(?:открой|запусти|включи|зайди\s+в|войди\s+в|перейди\s+в)\s+/i.test(lower) && lower.length < 56) {
     for (const app of INSTANT_APPS) {
       if (app.pattern.test(lower)) {
         return requireBridge(`Открыть ${app.label}`, { action: 'launch_app', target: app.target }, `Открываю ${app.label}.`);
@@ -909,7 +934,7 @@ export async function runJarvisChat(
       }
 
       return {
-        reply: fullText.trim() || 'Я тут, бро!',
+        reply: fullText.trim() || 'На связи.',
         interactionId,
         sources: [],
         toolLogs: [],
@@ -934,7 +959,7 @@ export async function runJarvisChat(
     )) as UnaryInteraction;
 
     return {
-      reply: extractAllModelText(res) || 'Я тут, бро!',
+      reply: extractAllModelText(res) || 'На связи.',
       interactionId: res.id,
       sources: [],
       toolLogs: [],
@@ -1000,7 +1025,7 @@ export async function runJarvisChat(
           store: true,
           stream: false,
         } as Parameters<typeof ai.interactions.create>[0]),
-        45_000,
+        18_000,
         'выполнение задачи ИИ-агентом'
       )
     )) as UnaryInteraction;
@@ -1276,7 +1301,8 @@ export async function runJarvisChat(
             rawArgs.windowAction === 'maximize' ||
             rawArgs.windowAction === 'restore' ||
             rawArgs.windowAction === 'close' ||
-            rawArgs.windowAction === 'focus'
+            rawArgs.windowAction === 'focus' ||
+            rawArgs.windowAction === 'back'
               ? rawArgs.windowAction
               : undefined,
           reuseExisting: rawArgs.reuseExisting === true ? true : undefined,

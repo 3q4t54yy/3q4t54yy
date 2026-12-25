@@ -92,26 +92,33 @@ export async function dispatchWindowsAction(
   confirmed: boolean
 ): Promise<{ ok: boolean; message: string; needsConfirmation?: boolean }> {
   const base = cleanBaseUrl(bridgeUrl);
-  const res = await fetch(`${base}/action`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bridgeToken.trim()}`,
-    },
-    body: JSON.stringify({ command, confirmed }),
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`${base}/action`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridgeToken.trim()}`,
+      },
+      body: JSON.stringify({ command, confirmed }),
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        needsConfirmation: Boolean(data.needsConfirmation),
+        message: data.error || data.message || 'Не удалось выполнить действие на компьютере.',
+      };
+    }
     return {
-      ok: false,
-      needsConfirmation: Boolean(data.needsConfirmation),
-      message: data.error || data.message || 'Не удалось выполнить действие на компьютере.',
+      ok: true,
+      message: data.message || 'Команда выполнена на Windows.',
     };
+  } finally {
+    window.clearTimeout(timer);
   }
-  return {
-    ok: true,
-    message: data.message || 'Команда выполнена на Windows.',
-  };
 }
 
 export async function fetchWindowsScreenFrame(
@@ -122,7 +129,7 @@ export async function fetchWindowsScreenFrame(
   if (!bridgeToken.trim()) return null;
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 2500);
+  const timer = window.setTimeout(() => controller.abort(), 1500);
   try {
     const res = await fetch(`${base}/screen`, {
       method: 'GET',

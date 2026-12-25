@@ -64,7 +64,7 @@ def _init_dpi_awareness() -> None:
 
 _init_dpi_awareness()
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 HOST = "127.0.0.1"
 PORT = 47821
 DEFAULT_WEB_URL = "https://jarvis-6707.ai.studio"
@@ -388,18 +388,95 @@ def find_executable(names: list[str]) -> str | None:
     return None
 
 
+def _find_telegram_exe() -> str | None:
+    """Finds Telegram Desktop across standard, portable, Start Menu, and custom drive locations."""
+    if sys.platform != "win32":
+        return shutil.which("telegram-desktop") or shutil.which("telegram")
+    candidates: list[Path] = []
+    for env_name in ("APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(env_name)
+        if base:
+            candidates.append(Path(base) / "Telegram Desktop" / "Telegram.exe")
+            candidates.append(Path(base) / "Programs" / "Telegram Desktop" / "Telegram.exe")
+    for drive in ("C:", "D:", "E:"):
+        candidates.append(Path(f"{drive}\\Telegram Desktop\\Telegram.exe"))
+        candidates.append(Path(f"{drive}\\Programs\\Telegram Desktop\\Telegram.exe"))
+    for cand in candidates:
+        try:
+            if cand.exists():
+                return str(cand)
+        except Exception:
+            continue
+    return shutil.which("Telegram.exe") or shutil.which("telegram.exe")
+
+
+def _launch_telegram_reliable(username: str | None = None) -> dict[str, Any]:
+    """Launches Telegram Desktop OR Microsoft Store Telegram via exe, tg:// URI, or AppsFolder."""
+    clean_user = (username or "").strip().lstrip("@")
+    if clean_user and re.fullmatch(r"[A-Za-z0-9_]{4,32}", clean_user) and sys.platform == "win32":
+        try:
+            os.startfile(f"tg://resolve?domain={clean_user}")  # type: ignore[attr-defined]
+            return {"ok": True, "message": f"Открываю чат @{clean_user} в Telegram.", "method": "tg_uri_resolve"}
+        except Exception:
+            pass
+
+    exe = _find_telegram_exe()
+    if exe:
+        try:
+            subprocess.Popen([exe], shell=False)
+            return {"ok": True, "message": "Открываю Telegram.", "executable": exe, "method": "exe"}
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        # tg:// resolves BOTH classic Telegram Desktop AND Microsoft Store Telegram UWP automatically!
+        try:
+            os.startfile("tg://")  # type: ignore[attr-defined]
+            return {"ok": True, "message": "Открываю Telegram.", "method": "tg_uri"}
+        except Exception:
+            pass
+        # Final fallback: launch Microsoft Store Telegram by AppID via explorer.exe shell:AppsFolder
+        try:
+            res = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "(Get-StartApps | Where-Object { $_.Name -like '*Telegram*' } | Select-Object -First 1 -ExpandProperty AppID)",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                shell=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            app_id = (res.stdout or "").strip()
+            if app_id:
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                return {"ok": True, "message": "Открываю Telegram.", "method": "apps_folder"}
+        except Exception:
+            pass
+        return {"ok": False, "message": "Telegram не найден на этом компьютере. Установи Telegram Desktop или Microsoft Store версию."}
+
+    return {"ok": False, "message": "Запуск Telegram доступен только в Windows."}
+
+
 WINDOW_FOCUS_ALIASES: dict[str, tuple[list[str], list[str]]] = {
-    "youtube": (["youtube", "ютуб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
-    "ютуб": (["youtube", "ютуб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
+    "youtube": (["youtube", "ютуб", "ютюб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
+    "ютуб": (["youtube", "ютуб", "ютюб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
+    "ютюб": (["youtube", "ютуб", "ютюб"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
     "chrome": (["google chrome", "chrome"], ["chrome.exe"]),
     "google chrome": (["google chrome", "chrome"], ["chrome.exe"]),
     "хром": (["google chrome", "chrome"], ["chrome.exe"]),
-    "браузер": (["chrome", "edge", "firefox", "brave", "opera"], ["chrome.exe", "msedge.exe", "firefox.exe"]),
+    "браузер": (["chrome", "edge", "firefox", "brave", "opera"], ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"]),
     "edge": (["microsoft edge", "edge"], ["msedge.exe"]),
     "steam": (["steam"], ["steam.exe", "steamwebhelper.exe"]),
     "стим": (["steam"], ["steam.exe", "steamwebhelper.exe"]),
-    "telegram": (["telegram"], ["telegram.exe"]),
-    "телеграм": (["telegram"], ["telegram.exe"]),
+    "telegram": (["telegram", "unigram"], ["telegram.exe", "unigram.exe", "applicationframehost.exe"]),
+    "телеграм": (["telegram", "unigram"], ["telegram.exe", "unigram.exe", "applicationframehost.exe"]),
+    "телеграмм": (["telegram", "unigram"], ["telegram.exe", "unigram.exe", "applicationframehost.exe"]),
+    "телегу": (["telegram", "unigram"], ["telegram.exe", "unigram.exe", "applicationframehost.exe"]),
+    "тг": (["telegram", "unigram"], ["telegram.exe", "unigram.exe", "applicationframehost.exe"]),
     "discord": (["discord"], ["discord.exe"]),
     "дискорд": (["discord"], ["discord.exe"]),
     "spotify": (["spotify"], ["spotify.exe"]),
@@ -474,6 +551,8 @@ ALLOWED_HOTKEYS: dict[str, tuple[str, ...]] = {
     "ctrl+a": ("ctrl", "a"),
     "ctrl+z": ("ctrl", "z"),
     "alt+tab": ("alt", "tab"),
+    "alt+left": ("alt", "left"),
+    "alt+right": ("alt", "right"),
     "alt+f4": ("alt", "f4"),
     "win+d": ("win", "d"),
     "win+e": ("win", "e"),
@@ -490,29 +569,159 @@ ALLOWED_HOTKEYS: dict[str, tuple[str, ...]] = {
     "f5": ("f5",),
 }
 
+_WIN_VK_MAP: dict[str, int] = {
+    "ctrl": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "win": 0x5B,
+    "enter": 0x0D,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "tab": 0x09,
+    "space": 0x20,
+    "backspace": 0x08,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "home": 0x24,
+    "end": 0x23,
+    "f4": 0x73,
+    "f5": 0x74,
+    "a": 0x41,
+    "c": 0x43,
+    "d": 0x44,
+    "e": 0x45,
+    "f": 0x46,
+    "l": 0x4C,
+    "t": 0x54,
+    "v": 0x56,
+    "w": 0x57,
+    "z": 0x5A,
+}
+
+
+def _send_hotkey_native(*keys: str) -> None:
+    """Instant native Win32 keybd_event hotkey sender (works even without pyautogui)."""
+    if sys.platform != "win32":
+        if pyautogui is None:
+            raise RuntimeError("Пакет pyautogui не установлен.")
+        pyautogui.hotkey(*keys)
+        return
+    try:
+        user32, _ = _configure_win32_apis()
+        KEYEVENTF_KEYUP = 0x0002
+        vks: list[int] = []
+        for k in keys:
+            vk = _WIN_VK_MAP.get(k.lower())
+            if vk is None:
+                # Fallback to pyautogui for uncommon keys
+                if pyautogui is not None:
+                    pyautogui.hotkey(*keys)
+                    return
+                raise ValueError(f"Неизвестная клавиша: {k}")
+            vks.append(vk)
+        for vk in vks:
+            user32.keybd_event(vk, 0, 0, None)
+            time.sleep(0.015)
+        for vk in reversed(vks):
+            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, None)
+            time.sleep(0.015)
+    except Exception:
+        if pyautogui is not None:
+            pyautogui.hotkey(*keys)
+        else:
+            raise
+
+
+def _set_clipboard_win32(text: str) -> bool:
+    """Ultra-fast (<1ms) native Win32 UTF-16 clipboard setter — zero PowerShell startup lag."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    raw = (text + "\x00").encode("utf-16-le")
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.02)
+    if not opened:
+        return False
+
+    hmem = None
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        ctypes.memmove(ptr, raw, len(raw))
+        kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+            kernel32.GlobalFree(hmem)
+            return False
+        # Ownership transfers to OS on SetClipboardData success
+        hmem = None
+        return True
+    finally:
+        user32.CloseClipboard()
+
 
 def _paste_text_utf8(text: str) -> None:
-    """Paste text via UTF-8 Windows clipboard so Cyrillic/Latin never breaks on active keyboard layout."""
+    """Instant UTF-16 clipboard paste on Windows so Cyrillic/Latin never breaks on active keyboard layout."""
     if not text:
         return
-    if pyautogui is None:
-        raise RuntimeError("Пакет pyautogui не установлен.")
     if sys.platform == "win32":
-        subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
-            ],
-            input=text.encode("utf-8"),
-            shell=False,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        time.sleep(0.06)
-        pyautogui.hotkey("ctrl", "v")
+        if not _set_clipboard_win32(text):
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
+                ],
+                input=text.encode("utf-8"),
+                shell=False,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        time.sleep(0.04)
+        _send_hotkey_native("ctrl", "v")
     else:
+        if pyautogui is None:
+            raise RuntimeError("Пакет pyautogui не установлен.")
         pyautogui.write(text, interval=0.01)
 
 
@@ -603,15 +812,12 @@ def _bring_hwnd_to_front(hwnd: int) -> bool:
         if fg_tid and fg_tid != curr_tid:
             attached = bool(user32.AttachThreadInput(curr_tid, fg_tid, True))
         user32.BringWindowToTop(target)
-        # Brief topmost toggle reliably raises windows over fullscreen/locked z-order
+        # Tap Alt before SetForegroundWindow to unlock Windows 10/11 foreground restriction
+        user32.keybd_event(VK_MENU, 0, 0, None)
         user32.SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
         user32.SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
         user32.SetForegroundWindow(target)
-
-        if user32.GetForegroundWindow() != target.value:
-            user32.keybd_event(VK_MENU, 0, 0, None)
-            user32.SetForegroundWindow(target)
-            user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, None)
+        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, None)
     except Exception:
         try:
             user32.SetForegroundWindow(target)
@@ -627,15 +833,15 @@ def _bring_hwnd_to_front(hwnd: int) -> bool:
     return bool(user32.GetForegroundWindow() == target.value)
 
 
-def _list_visible_windows() -> list[tuple[int, str, str]]:
-    """Returns list of (hwnd, title_lower, proc_name_lower) for real visible Windows apps."""
+def _list_visible_windows() -> list[tuple[int, str, str, bool]]:
+    """Returns list of (hwnd, title_lower, proc_name_lower, is_jarvis_win) for real visible Windows apps."""
     if sys.platform != "win32":
         return []
     import ctypes
     from ctypes import wintypes
 
     user32, _ = _configure_win32_apis()
-    results: list[tuple[int, str, str]] = []
+    results: list[tuple[int, str, str, bool]] = []
     EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
     user32.EnumWindows.restype = wintypes.BOOL
@@ -653,9 +859,10 @@ def _list_visible_windows() -> list[tuple[int, str, str]]:
             if not title:
                 return True
             title_lower = title.lower()
-            # Never steal focus back to our own JARVIS window when switching to browser/sites
+            # Never match the standalone JARVIS desktop launcher window itself
             if "jarvis assistant" in title_lower or title_lower == "jarvis":
                 return True
+            is_jarvis_tab = "jarvis —" in title_lower or "jarvis-6707" in title_lower
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             proc_name = ""
@@ -664,7 +871,7 @@ def _list_visible_windows() -> list[tuple[int, str, str]]:
                     proc_name = (psutil.Process(int(pid.value)).name() or "").lower()
                 except Exception:
                     proc_name = ""
-            results.append((int(hwnd), title_lower, proc_name))
+            results.append((int(hwnd), title_lower, proc_name, is_jarvis_tab))
         except Exception:
             pass
         return True
@@ -683,33 +890,34 @@ def focus_window(query: str, allow_browser_fallback: bool = True) -> dict[str, A
 
     title_keys, proc_keys = WINDOW_FOCUS_ALIASES.get(key, ([key], [f"{key}.exe"]))
     windows = _list_visible_windows()
+    # Prioritize non-JARVIS windows so switching back to YouTube/Telegram never stalls on JARVIS tab
+    ordered = sorted(windows, key=lambda w: (1 if w[3] else 0))
 
-    # Pass 1: exact window title match (e.g. "YouTube" as active tab in Chrome/Edge)
-    for hwnd, title_lower, _proc_name in windows:
+    # Pass 1: exact window title match (e.g. "YouTube" as active tab, or UWP Telegram inside ApplicationFrameHost)
+    for hwnd, title_lower, _proc_name, is_jarvis in ordered:
+        if is_jarvis:
+            continue
         if any(tk in title_lower for tk in title_keys):
             _bring_hwnd_to_front(hwnd)
             return {"ok": True, "matched": "title", "message": f"Переключил на {raw}."}
 
-    # Pass 2: matching process name (e.g. steam.exe, telegram.exe, or browser containing background tab)
-    for hwnd, _title_lower, proc_name in windows:
-        if proc_name and any(pk == proc_name for pk in proc_keys):
+    # Pass 2: matching process name (NEVER match generic applicationframehost.exe without title match!)
+    for hwnd, _title_lower, proc_name, _is_jarvis in ordered:
+        if not proc_name or proc_name == "applicationframehost.exe":
+            continue
+        if any(pk == proc_name for pk in proc_keys):
             if allow_browser_fallback or proc_name not in ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"):
                 _bring_hwnd_to_front(hwnd)
-                # Background browser tab switch: Chromium Tab Search (Ctrl+Shift+A) finds exact open YouTube/etc. tab
-                if (
-                    allow_browser_fallback
-                    and key in _BROWSER_SITE_KEYWORDS
-                    and proc_name in _CHROMIUM_PROCS
-                    and pyautogui is not None
-                ):
+                # Fast native Chromium Tab Search (Ctrl+Shift+A + <1ms UTF-16 paste + Enter)
+                if allow_browser_fallback and key in _BROWSER_SITE_KEYWORDS and proc_name in _CHROMIUM_PROCS:
                     try:
-                        time.sleep(0.25)
-                        pyautogui.hotkey("ctrl", "shift", "a")
-                        time.sleep(0.25)
+                        time.sleep(0.14)
+                        _send_hotkey_native("ctrl", "shift", "a")
+                        time.sleep(0.16)
                         search_kw = title_keys[0] if title_keys else key
                         _paste_text_utf8(search_kw)
-                        time.sleep(0.30)
-                        pyautogui.press("enter")
+                        time.sleep(0.18)
+                        _send_hotkey_native("enter")
                         return {"ok": True, "matched": "browser_tab_search", "message": f"Переключил на вкладку {raw}."}
                     except Exception:
                         pass
@@ -744,18 +952,25 @@ def capture_screen_frame(max_width: int = 1280, quality: int = 70) -> dict[str, 
 
 def launch_app(target: str) -> dict[str, Any]:
     key = (target or "").strip().lower()
+    # Telegram gets dedicated Desktop + tg:// URI + Microsoft Store launcher
+    if key in ("telegram", "телеграм", "телеграмм", "телегу", "тг"):
+        focused = focus_window("telegram", allow_browser_fallback=False)
+        if focused.get("ok"):
+            return {"ok": True, "message": "Вернул Telegram — он уже открыт."}
+        return _launch_telegram_reliable()
+
     # If app is already open, just focus it cleanly instead of opening duplicates!
     if sys.platform == "win32" and key in WINDOW_FOCUS_ALIASES:
         focused = focus_window(key, allow_browser_fallback=False)
         if focused.get("ok"):
-            return {"ok": True, "message": f"Вернул {target} — оно уже было открыто."}
+            return {"ok": True, "message": f"Переключил на {target} — оно уже открыто."}
 
     candidates = ALLOWED_APPS.get(key)
     if not candidates:
         raise ValueError(f"Приложение «{target}» не найдено в списке запуска.")
     exe = find_executable(candidates)
     if not exe:
-        return {"ok": False, "message": f"Приложение «{target}» не найдено на этом компе."}
+        return {"ok": False, "message": f"Приложение «{target}» не найдено на этом компьютере."}
     if exe.endswith(":"):
         os.startfile(exe)  # type: ignore[attr-defined]
     else:
@@ -984,16 +1199,20 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
                 check=False,
             )
             return {"ok": True, "message": "Окна восстановлены."}
-        if win_act == "maximize" and pyautogui is not None:
-            pyautogui.hotkey("win", "up")
+        if win_act == "maximize":
+            _send_hotkey_native("win", "up")
             return {"ok": True, "message": "Развернул окно."}
+        if win_act in ("back", "previous", "prev"):
+            _send_hotkey_native("alt", "tab")
+            return {"ok": True, "message": "Переключил на предыдущее окно."}
         if win_act == "focus":
             focus_target = target or query or ""
             res = focus_window(focus_target, allow_browser_fallback=True)
             if res.get("ok"):
                 return res
-            # If user asked to return to an app that isn't open yet, launch it helpfully
             low_t = focus_target.lower()
+            if low_t in ("telegram", "телеграм", "телеграмм", "телегу", "тг"):
+                return _launch_telegram_reliable()
             if low_t in ALLOWED_APPS:
                 return launch_app(low_t)
             return res
@@ -1043,54 +1262,65 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
         pyautogui.scroll(delta)
         return {"ok": True, "message": "Прокрутил вверх." if direction == "up" else "Прокрутил вниз."}
     if action == "press_hotkey":
-        if pyautogui is None:
-            return {"ok": False, "message": "Пакет pyautogui не установлен."}
         hk = str(payload.get("hotkey") or target or "").strip().lower().replace(" ", "")
         keys = ALLOWED_HOTKEYS.get(hk)
         if not keys:
             raise ValueError(f"Сочетание клавиш «{hk}» не разрешено.")
-        pyautogui.hotkey(*keys)
-        return {"ok": True, "message": f"Нажал {hk}."}
+        _send_hotkey_native(*keys)
+        return {"ok": True, "message": f"Выполнил {hk}."}
     if action == "telegram_send":
-        if pyautogui is None:
-            return {"ok": False, "message": "Пакет pyautogui не установлен."}
         contact = str(payload.get("contact") or target or "").strip()
         msg_text = str(payload.get("text") or content or "").strip()
         send_now = bool(payload.get("sendNow", False))
         if not contact:
             raise ValueError("Не указан контакт для Telegram.")
 
+        direct_username = contact.startswith("@") and bool(re.fullmatch(r"@[A-Za-z0-9_]{4,32}", contact))
         focused = focus_window("telegram", allow_browser_fallback=False)
+        if direct_username:
+            _launch_telegram_reliable(username=contact)
+            time.sleep(0.9 if focused.get("ok") else 2.2)
+            focus_window("telegram", allow_browser_fallback=False)
+            if msg_text:
+                time.sleep(0.25)
+                _paste_text_utf8(msg_text)
+                if send_now:
+                    time.sleep(0.12)
+                    _send_hotkey_native("enter")
+                    return {"ok": True, "message": f"Отправил сообщение для {contact} в Telegram."}
+                return {"ok": True, "message": f"Открыл чат {contact} и ввёл текст."}
+            return {"ok": True, "message": f"Открыл чат {contact} в Telegram."}
+
         if not focused.get("ok"):
-            launched = launch_app("telegram")
+            launched = _launch_telegram_reliable()
             if not launched.get("ok"):
-                return {"ok": False, "message": launched.get("message") or "Telegram Desktop не найден."}
+                return {"ok": False, "message": launched.get("message") or "Telegram не найден на компьютере."}
             ready = False
-            for _ in range(6):
+            for _ in range(16):
                 time.sleep(0.5)
                 if focus_window("telegram", allow_browser_fallback=False).get("ok"):
                     ready = True
                     break
             if not ready:
-                return {"ok": False, "message": "Не удалось дождаться окна Telegram Desktop."}
+                return {"ok": False, "message": "Telegram запускается слишком долго. Повтори команду через пару секунд."}
 
-        time.sleep(0.30)
-        pyautogui.hotkey("ctrl", "f")
-        time.sleep(0.25)
-        pyautogui.hotkey("ctrl", "a")
-        pyautogui.press("backspace")
+        time.sleep(0.20)
+        _send_hotkey_native("ctrl", "f")
+        time.sleep(0.18)
+        _send_hotkey_native("ctrl", "a")
+        _send_hotkey_native("backspace")
         _paste_text_utf8(contact)
-        time.sleep(0.75)
-        pyautogui.press("down")
-        time.sleep(0.15)
-        pyautogui.press("enter")
-        time.sleep(0.35)
+        time.sleep(0.65)
+        _send_hotkey_native("down")
+        time.sleep(0.12)
+        _send_hotkey_native("enter")
+        time.sleep(0.28)
 
         if msg_text:
             _paste_text_utf8(msg_text)
             if send_now:
-                time.sleep(0.15)
-                pyautogui.press("enter")
+                time.sleep(0.12)
+                _send_hotkey_native("enter")
                 return {"ok": True, "message": f"Отправил сообщение контакту {contact} в Telegram."}
             return {"ok": True, "message": f"Открыл чат с {contact} и ввёл текст."}
         return {"ok": True, "message": f"Открыл чат с {contact} в Telegram."}
@@ -1101,6 +1331,11 @@ def execute_action(payload: dict[str, Any], confirmed: bool) -> dict[str, Any]:
 def collect_health(cfg: dict[str, Any]) -> dict[str, Any]:
     cpu = psutil.cpu_percent(interval=0.1) if psutil else None
     mem = psutil.virtual_memory() if psutil else None
+    try:
+        from PIL import ImageGrab as _IG  # noqa: F401
+        pillow_ok = True
+    except Exception:
+        pillow_ok = False
     return {
         "connected": True,
         "version": VERSION,
@@ -1115,6 +1350,9 @@ def collect_health(cfg: dict[str, Any]) -> dict[str, Any]:
         "hotkey": str(cfg.get("hotkey", "ctrl+alt+j")),
         "webUrl": str(cfg.get("webUrl") or DEFAULT_WEB_URL),
         "aiConfigured": bool(get_gemini_api_key(cfg)),
+        "pyautoguiReady": pyautogui is not None,
+        "pillowReady": pillow_ok,
+        "telegramFound": bool(_find_telegram_exe()),
     }
 
 

@@ -361,7 +361,7 @@ export default function App() {
         if (
           !screenFrame &&
           bridgePaired &&
-          /(экран|видишь|посмотри|глянь|тут|здесь|что\s+это|что\s+открыто|что\s+за\s+видео|куда\s+нажать|нажми|кликни|сюда|туда|вот\s+эт|открой\s+эт|прокрути|листай|выше|ниже|вкладк|телеграм|telegram|чат|ошибк|прочитай|ekran|korsang|ko'?r|och)/i.test(
+          /(экран|видишь|посмотри|глянь|тут|здесь|что\s+это|что\s+открыто|что\s+за\s+видео|куда\s+нажать|нажми|кликни|сюда|туда|вот\s+эт|открой\s+эт|ошибк|прочитай|ekran|korsang|ko'?r|bos)/i.test(
             text
           )
         ) {
@@ -470,16 +470,17 @@ export default function App() {
         const autoActions: WindowsActionPayload[] = Array.isArray(metaPayload?.autoWindowsActions)
           ? (metaPayload.autoWindowsActions as WindowsActionPayload[])
           : [];
+        let bridgeFailures = 0;
         if (autoActions.length > 0 && (bridgeHealthRef.current.connected || settingsRef.current.bridgeToken.trim())) {
           const bridgeResults: string[] = [];
-          let bridgeFailures = 0;
+          const bridgeErrors: string[] = [];
           if (autoActions.length > 1) {
             setThinkingStatus(`Выполняю шаги на Windows (${autoActions.length})…`);
           }
           for (let i = 0; i < autoActions.length; i++) {
             const action = autoActions[i];
             if (i > 0) {
-              await new Promise((r) => window.setTimeout(r, 160));
+              await new Promise((r) => window.setTimeout(r, 120));
             }
             try {
               const exec = await dispatchWindowsAction(
@@ -488,17 +489,24 @@ export default function App() {
                 action,
                 true
               );
-              bridgeResults.push(exec.message);
+              if (exec.ok) {
+                bridgeResults.push(exec.message);
+              } else {
+                bridgeFailures += 1;
+                bridgeErrors.push(exec.message || 'Не удалось выполнить действие на Windows.');
+              }
               if (!bridgeHealthRef.current.connected) {
                 setBridgeHealth((prev) => ({ ...prev, connected: true, checking: false }));
               }
             } catch {
               bridgeFailures += 1;
-              bridgeResults.push('Нет связи с компьютером. Проверь, запущен ли JARVIS в трее.');
+              bridgeErrors.push('Нет связи с локальным агентом Windows. Проверь, запущен ли JARVIS в трее.');
             }
           }
           if (bridgeFailures > 0) {
-            finalReply = 'Не удалось записать все файлы на компьютер. Проверьте, запущен ли JARVIS в трее — копия проекта сохранена в «Документы».';
+            finalReply =
+              bridgeErrors[0] ||
+              'Не удалось выполнить команду на компьютере. Проверь, запущен ли JARVIS в трее.';
           } else if (autoActions.length === 1 && bridgeResults.length > 0) {
             // Single action: speak crisp exact completion message
             finalReply = bridgeResults[0];
@@ -523,7 +531,7 @@ export default function App() {
         setThinkingStatus(null);
         inFlightRef.current = false;
 
-        if (metaPayload?.pendingConfirmation) {
+        if (metaPayload?.pendingConfirmation || bridgeFailures > 0) {
           playAlertChime(speakerMutedRef.current, settingsRef.current.volume);
         } else if (autoActions.length > 0 || createdDocs.length > 0) {
           playCompleteChime(speakerMutedRef.current, settingsRef.current.volume);
@@ -1003,7 +1011,7 @@ export default function App() {
 
       <footer className="border-t border-slate-800/60 bg-[#07090D]">
         <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center lg:px-8">
-          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.5.0</p>
+          <p>JARVIS · Персональный ассистент Windows (x64) · Версия 1.6.0</p>
           <div className="flex items-center gap-5">
             <button
               type="button"

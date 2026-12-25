@@ -73,7 +73,7 @@ export interface WindowsActionPayload {
   steps?: number;
   mediaAction?: 'play_pause' | 'next' | 'prev';
   volumeAction?: 'up' | 'down' | 'mute';
-  windowAction?: 'minimize' | 'maximize' | 'restore' | 'close' | 'focus';
+  windowAction?: 'minimize' | 'maximize' | 'restore' | 'close' | 'focus' | 'back';
   reuseExisting?: boolean;
   x?: number;
   y?: number;
